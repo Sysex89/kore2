@@ -1,3 +1,4 @@
+0.3.0  kore2_a0: read-only 0xA0 test (cpucs, dump, read). Stages 1-2 of FIRMWARE_NOTES.md section 10.
 0.2.0  kore2_info: read up to 64 packets, add --quiet (AUTO_MSG off) and --version.
        All tools print their version. Tarballs are named kore2-probe-<version>.tar.gz.
 0.1.1  kore2_info first version (read 8 packets; the 01 reply got lost in the report stream).

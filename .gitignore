@@ -8,5 +8,7 @@
 # Build and release artifacts under tools/
 /tools/kore2_probe
 /tools/kore2_info
+/tools/kore2_a0
+/tools/kore2_ram.bin
 /tools/__pycache__/
 *.tar.gz

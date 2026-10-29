@@ -1,4 +1,4 @@
-kore2-probe: two small libusb tools for the NI KORE 2 (17cc:4712)
+kore2-probe: three small libusb tools for the NI KORE 2 (17cc:4712)
 Version: see VERSION (each tool prints it on its first line). Changes: CHANGELOG.
 Please quote the version when you send output back.
 
@@ -24,4 +24,14 @@ Build (Fedora):
    useful to see, but the 01 reply can get lost in them. A timeout is a
    useful result too.
 
-Send back the full output of both.
+3) sudo ./kore2_a0 cpucs
+   READ-ONLY. Sends one standard Cypress vendor read (request 0xA0) to see
+   whether the stock firmware implements it. A "failed ... STALL" result is
+   a normal, useful answer. Then, only if that worked:
+   sudo ./kore2_a0 dump
+   Reads the device's code RAM (0x0000-0x3FFF) in 16-byte chunks and saves it
+   to kore2_ram.bin in the current directory. Please send that file back too.
+   The tool has no write path and never touches the EEPROM, the panel chips
+   or the running firmware. Unplugging the device resets everything.
+
+Send back the full output of all three (and kore2_ram.bin if it was made).

@@ -7,12 +7,12 @@ VERSION := $(shell cat VERSION 2>/dev/null || echo unknown)
 CFLAGS  += -DKORE2_VERSION='"$(VERSION)"'
 LIBUSB  := $(shell pkg-config --cflags --libs libusb-1.0 2>/dev/null || echo -lusb-1.0)
 
-all: kore2_probe kore2_info
+all: kore2_probe kore2_info kore2_a0
 
-kore2_probe kore2_info: %: %.c
+kore2_probe kore2_info kore2_a0: %: %.c
 	$(CC) $(CFLAGS) -o $@ $< $(LIBUSB)
 
 clean:
-	rm -f kore2_probe kore2_info
+	rm -f kore2_probe kore2_info kore2_a0 kore2_ram.bin
 
 .PHONY: all clean
