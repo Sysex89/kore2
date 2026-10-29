@@ -1,0 +1,42 @@
+# libkore2
+
+Open-source host driver for the Native Instruments KORE 2 (USB `17cc:4712`) on its stock firmware. C, libusb-1.0, no other dependencies. Written from the reverse-engineering notes in `../FIRMWARE_NOTES.md` and **never run against a real device yet**: treat everything as unverified until the checks in `../OPEN_QUESTIONS.md` are done.
+
+## Layout
+
+- `include/kore2.h`: the whole public API, with the section of the notes each part comes from.
+- `src/kore2_proto.c`: EP1 command builders, device-info parse, LED tables, report decoding into events.
+- `src/kore2_knob.c`: endless-knob decode, plausibility filter, unwrap and quantise (port of `../tools/knob_model.py`).
+- `src/kore2_lcd.c`: NI's LCD init and the changed-chunks-only blit.
+- `src/kore2_usb.c`: libusb open/claim/send/receive. The only file that needs libusb.
+- `tools/kore2ctl.c`: tiny CLI: `info`, `events`, `led`, `backlight`.
+- `tests/test_proto.c`: unit tests for the pure layer. They use values measured on the real unit where we have them (device-info reply) and synthetic data elsewhere.
+
+## Build and test
+
+    make test          # pure layer only, no libusb, no device
+    make               # libkore2.a and kore2ctl (needs libusb headers)
+
+Debian: `sudo apt install build-essential pkg-config libusb-1.0-0-dev`. Fedora: `sudo dnf install gcc make pkgconf-pkg-config libusb1-devel`.
+
+## What it deliberately does not do
+
+No firmware upload, no `0xA0`, no raw I2C, no EEPROM access, no PSoC writes other than the LED and config packets NI's own driver sends. Those stay in `../tools/` as separate, flagged programs.
+
+## Known gaps
+
+MIDI in/out (commands `06`/`07`) is not implemented. Analog items are raw 12-bit values with no calibration or switch/pedal logic. LED brightness is linear. The knob decode's direction sign, steps per turn on real hardware, and the touch-bit to knob mapping are open (OPEN_QUESTIONS.md C1, C4).
+
+## Recording raw reports (for the knob and button questions)
+
+`kore2ctl record <file> [seconds]` writes one line per EP1 IN packet, `<ms> <hex bytes>`, so a session can be sent back and decoded offline with `kore2ctl replay <file>` (no device needed). Suggested captures, each in its own file (the first line of each is just a comment):
+
+    sudo ./kore2ctl --detach record idle.txt 60        # hands off everything
+    sudo ./kore2ctl --detach record knob1.txt 30       # knob 1 (top-left): one slow full turn, then one fast turn back
+    # ... the same for knobs 2..8, then:
+    sudo ./kore2ctl --detach record buttons.txt 60     # press each button once, in panel order, say the order
+    sudo ./kore2ctl --detach record wheel.txt 30       # scrollwheel: 10 clicks right, 10 clicks left
+    sudo ./kore2ctl --detach record touch.txt 40       # touch each knob top in turn, 1 then 2 ... 8
+
+`record` enables reports with AUTO_MSG (`0b ff 02 05`, what NI's driver sends); it writes nothing else.
+Build for a friend: `./package.sh` makes `../kore2-libkore2-<version>.tar.gz`.

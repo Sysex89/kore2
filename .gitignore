@@ -4,6 +4,8 @@
 !/CLAUDE.md
 !/FIRMWARE_NOTES.md
 !/tools/
+!/OPEN_QUESTIONS.md
+!/libkore2/
 
 # Build and release artifacts under tools/
 /tools/kore2_probe
@@ -13,3 +15,7 @@
 /tools/kore2_ram.bin
 /tools/__pycache__/
 *.tar.gz
+/libkore2/*.o
+/libkore2/*.a
+/libkore2/kore2ctl
+/libkore2/test_proto
