@@ -1,4 +1,4 @@
-kore2-probe: three small libusb tools for the NI KORE 2 (17cc:4712)
+kore2-probe: small libusb tools for the NI KORE 2 (17cc:4712)
 Version: see VERSION (each tool prints it on its first line). Changes: CHANGELOG.
 Please quote the version when you send output back.
 
@@ -34,4 +34,16 @@ Build (Fedora):
    The tool has no write path and never touches the EEPROM, the panel chips
    or the running firmware. Unplugging the device resets everything.
 
-Send back the full output of all three (and kore2_ram.bin if it was made).
+4) sudo ./kore2_a0 dump-held --yes-hold-reset
+   Needed because the plain dump returned unstable data. This one WRITES the
+   CPUCS register: it holds the device's 8051 in reset (the same first step NI's
+   own driver does on every plug-in), reads all 16 KB twice, then releases
+   the reset. RAM only; nothing is written to the EEPROM or panel chips.
+   While held, the LEDs/knobs/LCD stop responding; they come back after the
+   release as the firmware restarts (a few seconds). If anything looks stuck,
+   unplug the device for 5 seconds and replug; that restores everything.
+   Run it once. Send back the full output and kore2_ram.bin.
+   Close any program using the KORE (e.g. unload snd-usb-caiaq first if needed:
+   sudo modprobe -r snd-usb-caiaq).
+
+Send back the full output of everything you ran (and kore2_ram.bin if it was made).
