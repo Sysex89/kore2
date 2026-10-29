@@ -1,0 +1,12 @@
+# Whitelist: track only the notes and our own tools.
+/*
+!/.gitignore
+!/CLAUDE.md
+!/FIRMWARE_NOTES.md
+!/tools/
+
+# Build and release artifacts under tools/
+/tools/kore2_probe
+/tools/kore2_info
+/tools/__pycache__/
+*.tar.gz

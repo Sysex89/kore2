@@ -1,0 +1,306 @@
+# KORE 2: stock firmware and host protocol, reverse notes
+
+Static analysis only. Nothing here was run on hardware, and no vendor binary was executed. Each claim carries a label:
+
+- **[read]**: read directly from bytes or disassembly.
+- **[inferred]**: my reading of what the code is for.
+- **[unverified]**: needs a hardware test.
+- **[open]**: not known.
+
+## 1. Overview
+
+```
+ NIHardwareService.exe        screens, modes, mapping, LED logic, LCD pages (PC)
+        |  DeviceIoControl, IOCTL 0x80892018
+ kore2usb.sys / NIUSBAudioDriver.kext      (Linux: snd-usb-caiaq)
+        |  USB, vendor-specific class, interface 0 alt 1, bulk EP1 OUT 0x01 / IN 0x81
+ FX2LP (U100) running firmware v10         a thin I/O device, no UI logic
+        |-- I2C master --> five PSoC1 slaves 0x23..0x27 (encoders, buttons+touch, 2x LED, analog)
+        |-- Port D + Port C GPIO --> 8-bit parallel LCD bus
+        |-- UART0 @ 31250 baud --> DIN MIDI in/out
+        '-- I2C --> U101 boot EEPROM (address unknown)
+```
+
+- The device is **not class compliant**: class/subclass/protocol are `ff/ff/ff` and it needs a driver. All behaviour goes through one proprietary EP1 command protocol (section 4.2).
+- Everything user-visible (menus, MIDI mode switching, fonts, knob pages) runs on the PC. The firmware is a bridge between USB, the PSoCs, the LCD bus and a MIDI UART.
+- The firmware analysed here is **v10, the RAM image NI's drivers upload**. The firmware stored in the EEPROM (older, accepts the RAM-load request) is not in any file. Section 3 explains why.
+
+## 2. Sources and tools
+
+| File (`drivers/`) | SHA-256 |
+|---|---|
+| `Kore_2_Controller_300_PC_p.zip` (driver 3.0.0 R625, built 2011-04-11) | `255376e6…bcc81` |
+| `Kore_2_Controller_260_Mac_p.dmg` (driver 2.6.0 R82) | `5d7d1790…8b62` |
+| Controller Editor installer, inside the PC package at `mFileBagIDE.dll/bag/Controller Editor Setup PC.exe` | `b7c99270…98959` |
+
+- Extracted copies are in `work/` and are **untrusted vendor binaries**: don't run them. Documents from the Controller Editor are in `work/ce_txt/`.
+- Scripts in `tools/`: `fx2parse.py` (find FX2 record chains in a binary), `fx2extract.py` (write flat images to `work/fw/`), `kore2_names.r2` (radare2 flags for the firmware), `knob_model.py` (reference model of the knob decode and noise filter, with self-tests: run `python3 -I tools/knob_model.py`).
+- Disassembly: `r2 -a 8051 -b 8 -N -i tools/kore2_names.r2 work/fw/kore2_4712.bin`. A labelled listing is at `work/fw/kore2_4712.dis`. The service is read as raw x86 from `work/drv/nihs32_text.bin` (`-a x86 -b 32 -m 0x401000`).
+
+## 3. How firmware reaches the device
+
+### 3.1 The embedded images [read]
+The host drivers embed **8051 firmware images** in the FX2 RAM-download record format `[len16][addr16][data]…`, ending with a record that writes `0x00` to `CPUCS` (`0xE600`), which releases the 8051 from reset. A blob is preceded by a 24-byte driver header `[VID][PID][version][size]` (little-endian dwords) and an 8-byte `c2 …` header. That `c2` header has VID/PID byte pairs swapped compared with the datasheet's boot-EEPROM format, so **it is not a raw EEPROM image**.
+
+| Image | PID | Version | Size | In |
+|---|---|---|---|---|
+| KORE Controller (original) | `0x4711` | `0x2d` | 5,645 B | PC, Mac |
+| **KORE 2** | **`0x4712`** | **`0x0a` (10)** | **4,840 B** | PC, Mac |
+| Audio Kontrol 1 | `0x0815` | `0x18` | 5,582 B | Mac only |
+
+The KORE 2 image is byte-identical in PC 3.0.0 and both Mac kext builds (flat-image SHA-256 `709bc693…ada98`). It is at file offset `0xd228` in the x64 `kore2usb.sys` and `0x17608` in the Mac 10.9 kext.
+
+### 3.2 How the host loads it [read for Mac and Windows]
+From the symbolised Mac kext. `updateFirmware()` (`0x1ed0`) reads the device's vendor ID, product ID and **`bcdDevice`**, and walks `_firmware_list` (structs `[vendor][product][version][size][image…]`). It downloads **only if the bundled version (10) is greater than the device's `bcdDevice`**. `downloadFirmware()` (`0x2580`):
+1. Vendor request `bmRequestType 0x40, bRequest 0xA0, wValue 0xE600, wLength 1`, data `01`: **hold the 8051 in reset**.
+2. Each record as `0xA0` requests with `wValue = RAM address`, **at most 16 bytes each**.
+3. `0xA0`, `wValue 0xE600`, data `00`: **release reset**.
+
+`replaceSerial()` first patches the image's serial-number string (placeholder `SN-XXXXXXXXXXXXX`) with the serial it read from the device.
+
+The **Windows** `kore2usb.sys` does the same: its `uploadFirmware` (code around `0x14d20`) widens the serial into the image, writes `1` to `0xE600` through a control-request helper at `0x15384` (which sets `bRequest = 0xA0`), loops over the records in chunks of at most `0x10` bytes with `wValue = address`, and releases the 8051 with a final `0xE600` write. The version comparison before it was not read on Windows. [read]
+
+### 3.3 What that means
+- **The stock device carries an older firmware (version < 10) that accepts the `0xA0` request.** NI's drivers upgrade it in RAM at every plug-in, and the Linux driver talks to the older one. It is probably what the EEPROM U101 holds. Its contents, its serial number storage, and whether it has command `0x00` are unknown. [inferred]
+- **v10 cannot be reloaded the same way.** It sets `RENUM = 1` and stalls every vendor request (section 4.1).
+- **A RAM-load test of a custom image needs the device in its stock state, and only works if `bcdDevice` is below `0x000A`.** Check with `lsusb -v -d 17cc:4712` (read-only). [unverified]
+
+## 4. Firmware v10 (`work/fw/kore2_4712.bin`)
+
+### 4.1 USB [read]
+- **Device descriptor** (image offset `0x160`): USB 2.0, class/sub/proto `ff/ff/ff`, EP0 64, VID `0x17cc`, PID `0x4712`, `bcdDevice 0x000a`, strings mfr 1, product 2, serial 5, one configuration.
+- **High-speed config** (55 bytes, bus-powered, 210 mA): interface 0 with **alt 0 and alt 1**, each with EP `0x01` OUT and `0x81` IN, bulk, **wMaxPacketSize 512**. **Full-speed config** (32 bytes, 80 mA): interface 0 alt 0, bulk 64. The 512 is odd for the FX2LP's 64-byte EP1; the dispatcher only handles single packets of up to 64 bytes, so 64 is the real limit. [inferred]
+- **Strings:** LANGID `0x0409`; 1 `Native Instruments`; 2 **`Kore controller 2`**; 3 `Highspeed`; 4 `Fullspeed`; 5 serial placeholder **`SN-XXXXXXXXXXXXX`**. The real serial therefore lives in the stock firmware.
+- **Stock firmware v8, as enumerated on a real unit** (`tools/kore2_probe`, run on the buddy's machine; the same unit as the earlier `bcdDevice` photo, which is the only unit measured so far, so whether `0x0008` and the serial are typical of other units is untested). [measured]
+  `bcdDevice 0x0008`, USB 2.00, `ff/ff/ff`, EP0 64, high speed, one configuration, bus-powered (`0x80`), **MaxPower 400 mA** (v10 image: 210 mA), interface 0 alt 0 **and** alt 1, each class `ff/ff/00` with bulk `0x01` OUT / `0x81` IN, wMaxPacketSize 512. Strings: `Native Instruments`, `Kore controller 2`, serial idx 5 = `SN-7357mwh0` followed by 5 spaces (16-char field; the stock firmware stores the real serial, v10's is a patched placeholder).
+  So the endpoint layout and strings match v10; the descriptor differs in power draw (and the interface protocol byte is read as `00` here; not checked in the v10 image). Strings 3/4 (`Highspeed`/`Fullspeed`) were not read. EP1 command set of v8 is still unknown.
+- **v8 EP1 traffic, first capture** (`kore2_info`, buddy's unit, kernel driver detached, controls untouched). [measured; readings marked inferred]
+  - GET_DEVICE_INFO (`01`) was sent but no `01` reply appeared in the 8 packets the tool then read; the device was streaming unsolicited reports instead. Whether v8 answers `0x01` is therefore **still unknown**. Likely cause: the Linux driver had enabled AUTO_MSG and the setting persisted across the detach. [inferred]
+  - Report cmd bytes and lengths match the v10 table exactly: `02` = 33 bytes, `03` = 33 bytes, `04` = 9 bytes. So the v8 report layouts are probably the same as v10's.
+  - The IN buffer is shared and not cleared between unsolicited reports, as in v10: the `04` packet's last byte `b1` equals byte 8 of the preceding `02` packet, and bytes 10..16 of each `03` packet equal the same bytes of the `02` packet. Stale tails are not data.
+  - Idle encoder report: `02 | 2e 66 | c3 f8 | 42 26 | d2 b1 | e7 d1 | ca 3f | 01 e8 | 84 c5` (eight byte pairs, one per knob; pairing is an assumption from 4.3). A second `02` shows three pairs jittering by 1 to 2 counts at rest: `ca 3f`→`c9 3f`, `01 e8`→`00 e8`, `84 c5`→`82 c5`, which is the noise the host filter in 5.3 (threshold about 9) exists to reject.
+  - The first `03` packet carries `01 01 02` at buffer bytes 12..14, which is the tail of a v10-style device-info reply (`num_midi_out 1, num_midi_in 1, data_alignment 2`). It is probably left over from the driver's own GET_DEVICE_INFO at plug-in. [inferred]
+  - All analog bytes read 0 (nothing plugged in, or analog items idle).
+- **EP0:** `usb_init` (`0x2ca`) sets `RENUM` (`USBCS |= 2`) around a `DISCON` pulse, so the 8051 owns all of EP0. The SUDAV ISR (`0x05c2`) only sets a flag. The main loop's `setup_handler` (`0x30b`) reads `bRequest`: **if `bRequest >= 0x0C` it goes to `0x05ac`, which sets the EP0 STALL bit, so every vendor request including `0xA0` is stalled.** Requests 0–11 use a jump table: GET_STATUS `0x461`, CLEAR_FEATURE `0x4f0`, SET_FEATURE `0x560`, GET_DESCRIPTOR `0x348` (types 1, 2, 3, 6, 7), GET_CONFIGURATION `0x447`, SET_CONFIGURATION `0x42a`, GET_INTERFACE `0x3f3`, SET_INTERFACE `0x40d`. The USB-RESET and HIGH-SPEED ISRs (`0x0600`, `0x0653`) point IRAM `0x23–0x26` at the high-speed (`0x17c`) or full-speed (`0x1b4`) config descriptor.
+- **Suspend/resume:** the SUSPEND ISR (`0x05e1`) sets a flag; `0x6f3`/`0x6a6` enable wake-up sources, write `SUSPEND`, set `PCON.IDLE`, and on wake signal remote resume with `SIGRSUME` for a short delay.
+- **Interrupts:** only SUDAV, SUSPEND, USB-RESET and HIGH-SPEED have real handlers in the autovector table at `0x1f00`; the rest are a bare `reti` (`0x0d59`). **EP1 is polled, not interrupt-driven.**
+
+### 4.2 EP1 command protocol [read]
+`EP1OUT[0]` is the command; it is echoed into `EP1IN[0]`. Commands `>= 0x10` take the default path. A 16-entry `ljmp` table at `0x0817` dispatches (dispatcher at `0x080b`). The reply length goes to `EP1INBC` (`0` = no reply).
+
+| Cmd | Handler | Format and behaviour |
+|---|---|---|
+| `0x00` | `0x0847` | **Raw I2C passthrough** (not in the Linux driver): `00 <addr8> <len> <nostop> [data…]`; `addr8` bit 0 set = read. Reply `00 <status> [data…]`; `len` < `0x3e`. Status 0 = OK, 2/3 = NACK or bus error. |
+| `0x01` | `0x08ae` | GET_DEVICE_INFO (hard-coded reply, below). |
+| `0x02` | `0x08fe` | READ_ERP: reads 16 bytes from I2C `0x23` (4.3). |
+| `0x03` | `0x0908` | READ_ANALOG: reads 9 bytes from I2C `0x27`. |
+| `0x04` | `0x0917` | READ_IO: reads 7 bytes from I2C `0x24`. |
+| `0x05` | `0x0912` | WRITE_IO: acknowledges only (reply length 1). |
+| `0x06` | `0x0957` | MIDI_READ: `06 <port> <count> <data…>`, up to 61 bytes. |
+| `0x07` | `0x0967` | MIDI_WRITE: `07 <port> <n> <bytes…>`, port 0 only, replies with the count written. |
+| `0x08` | `0x0921` | **LCD**: `08 <type> <n> <n bytes>`, type 0 = command, type 1 = data (matches the OpenKoreBridge packets). |
+| `0x09` | `0x0952` | AUDIO_PARAMS: no reply. |
+| `0x0b` | `0x09d0` | AUTO_MSG: `0b <io_en> <analog_en> <erp_en>`, stored in IRAM `0x18`/`0x19`/`0x1a`. Each nonzero byte allows the matching unsolicited report (below). MIDI-in reports are always on. |
+| `0x0c` | `0x09af` | **DIMM_LEDS**: 32 LED bytes sent as two 17-byte writes to I2C `0x25` and `0x26` (4.3). |
+| `0x0f` | `0x09e6` | **Device config**: `0f` + 32-byte block `buf[0..31]`, only `buf[0..10]` used. **I2C `0x24` gets `10 buf[0..8]`** (10 bytes), then **I2C `0x27` gets `10 buf[8] buf[9] buf[10]`** (4 bytes): each routine overwrites the byte in front of its block with the register byte `0x10`, so `buf[8]` goes to both. Field meanings in section 5. |
+
+**GET_DEVICE_INFO reply**, decoded with the Linux `struct caiaq_device_spec`: `fw_version 10, hw_subtype 2, num_erp 8, num_analog_in 3, num_digital_in 32, num_digital_out 0, audio 0/0/0/0, num_midi_out 1, num_midi_in 1, data_alignment 2`. [read]
+
+**Service loop** (`ep1_service`, `0x7a4`, once per main-loop pass):
+1. If EP1 IN is busy, nothing is sent.
+2. Otherwise at most **one unsolicited report** goes out, in this priority: MIDI input (IRAM `0x1b` set by the UART ISR) as cmd `0x06`; then the IO block (INT0 flag `0x20.3` and `0x18` nonzero) as cmd `0x04`; then encoders (INT1 flag `0x20.5` and `0x1a`) as cmd `0x02`; then analog (INT0 flag `0x20.4` and `0x19`) as cmd `0x03`. Each does its I2C read first.
+3. If both EP1 endpoints are idle and a command is waiting, the 64-byte IN buffer is **zeroed**, then the dispatcher runs. So **command replies are zero-padded**; unsolicited reports are not cleared first.
+
+Reply sizes (`EP1INBC`): cmd `0x01` 15; `0x02`/`0x03` 33; `0x04` 9; `0x06` 3 + n; `0x07` 3; LED/LCD replies 1.
+
+### 4.3 Peripherals
+**I2C.** The FX2LP is the only I2C master; U101 (boot EEPROM) is on the same bus. Five slaves, matching the **five `CY8C21534` PSoCs** in the photos (U203–U206, U400). Which address is which chip is **not determined**. Roles come from the firmware plus how the Linux driver parses each reply. [read for the data flow, inferred for the role names]
+
+| 7-bit | Writes | Reads | Role |
+|---|---|---|---|
+| `0x23` | `0x46`, 1 byte (init, `0x0cf1`) | `0x47`, 16 bytes (`0x0c79`), INT1 | **Encoders**: 8 endless analog pots, 2 bytes each |
+| `0x24` | `0x48`, 10 bytes (cmd `0x0f`) | `0x49`, 7 bytes (`0x0c9d`), INT0 with PC3 high | **Buttons, softkeys, knob-touch, wheel** (IO block) + touch config |
+| `0x25` | `0x4a`, 17 bytes (cmd `0x0c`) | | LED PWM, LED 0–15 |
+| `0x26` | `0x4c`, 17 bytes (cmd `0x0c`) | | LED PWM, LED 16–31 |
+| `0x27` | `0x4e`, 4 bytes (cmd `0x0f`) | `0x4f`, 9 bytes (`0x0c8b`), INT0 with PC3 low | **Analog inputs** (pedals) + config |
+
+The PSoCs signal "new data" through interrupt lines: **INT1 (PA1)** means encoders ready; **INT0 (PA0)** with Port C bit 3 selecting which of two sources (`0x24` or `0x27`). The FX2LP then fetches over I2C. [read for the flags, inferred for the pin roles]
+
+**Input data formats** (from the firmware and the Linux driver `input.c`):
+- **Encoders (cmd `0x02`):** 16 bytes. The Linux driver decodes `decode_erp(buf[7],buf[5])`, `(12,14)`, `(15,13)`, `(0,2)`, `(3,1)`, `(8,10)`, `(11,9)`, `(4,6)` for the 8 encoders. Each pair is two **90°-phase-shifted analog tapers** of an endless-rotation potentiometer, combined into 0–999. The knobs are **analog**, not digital quadrature (`LOW_PEAK -7`, `HIGH_PEAK 268`).
+- **IO block (cmd `0x04`):** 7 bytes, bit *i* = `keycode_kore[i]`. Byte 0: F1, "lcd backlight" button, F2/Control, Enter, View, Esc, Sound, (spacer). Byte 1: Right, Down, Up, Left, Listen, Record, Play, Stop. Byte 2: the 8 softkeys. **Byte 3: the 8 knob-touch sensors** (the firmware debounces this byte). Byte 4: `255 - buf[4]` is reported as `ABS_MISC`, an 8-bit analog value, probably the scrollwheel. Bytes 5–6: unused by Linux. Together the bit bytes are the 32 "digital inputs".
+- **Analog (cmd `0x03`):** the Linux driver reads only `buf[0..2]` as X, Y, Z, each a **16-bit big-endian** value. The Windows service reads **four** 16-bit big-endian values (8 bytes of the 9-byte read), one per pedal/footswitch input, each a **12-bit ADC value** (full scale `0xFFF`); see 5.3. The firmware's `num_analog_in = 3` matches the KORE 1 layout (1 pedal + 2 footswitches), while the KORE 2 has 4 inputs. [read for the host side, inferred for the 3-vs-4 explanation]
+
+**Touch debounce** (`touch_debounce` `0xad3` on each I2C read of `0x24`; `input_tick_report` `0xa08` every 16th main-loop pass) [read]. It works on the eight knob-touch bits (byte 3 of the XDATA input block at `0x3600`; bit positions in IRAM table `0x45-0x4c`, in the order 1,3,5,7,0,2,4,6). Each channel *n* has a **press timer** `P` (IRAM `0x35+n`) and a **release timer** `R` (IRAM `0x3d+n`). When a fresh 7-byte block arrives from I2C:
+- Reported state 1 and new reading 0: the bit is **forced back to 1** in the data, `R` is armed to `0xFF` and `P` cleared. The release is held back.
+- Reported state 0 and new reading 1: the bit is **masked out** of the data, `P` is armed to `0xFF` and `R` cleared. The press is held back.
+- Otherwise the data passes through unchanged.
+
+Every 16th main-loop pass `input_tick_report` decrements each nonzero timer; when `P` reaches zero the touch bit is set, when `R` reaches zero it is cleared, and a cmd `0x04` report is queued. So **both touch and release are delayed by up to 255 timer ticks (255 x 16 main-loop passes)**. A new block arriving during a held-back state re-arms the timer. The real-time length of a tick was not measured. [read for the logic; timing unknown]
+
+**Touch config defaults.** At power-up (`ports_int_init`, `0x0c2d`) the firmware stores `0x6e` into XDATA `0x3607–0x360e` and calls `0x0d20` on `0x3607`, which overwrites the first byte with the register byte `0x10`. The packet to I2C `0x24` is therefore `10 6e×7 xx yy` (`xx yy` from the I2C read buffer), so the **firmware's default touch sensitivity is `0x6e` (110)** but only seven of eight values are sent: a latent off-by-one. The host sends the real values on connect. [read]
+
+**LEDs.** The device has **32 LED indices, 6-bit brightness (0-63)**; the host scales a float 0-1 by the bank maximum (63). Cmd `0x0c` sends the whole state: first call sends `0x20` (register) + LED 0-15 to `0x25`, second sends `0x20` + LED 16-31 to `0x26`. The full index map comes from the service's tables (5.4):
+- **Knob rings** (knob 0-7): LED `10, 14, 2, 6, 9, 13, 1, 5`.
+- **Softkey LEDs** (the 8 "Controller Buttons", one per knob): knob 0-7 -> LED `8, 12, 0, 4, 11, 15, 3, 7`.
+- **Other buttons** (IO bits 0-15 in order): `28 (menu), 30, 26 (control), 24 (enter), 27 (view), 29 (esc), 31 (sound), 25` then `22 (right), 20 (down), 16 (up), 18 (left), 17 (listen), 19 (record), 21 (play), 23 (stop)`. Bit 1 maps to **LED 30, which is also the LCD backlight**; bit 7 is the "spacer" bit, LED 25 is the scrollwheel ring.
+- The Linux names "F1" (8) and "F2" (12) are ordinary softkey LEDs and "touch1..8" are the knob rings; the six unnamed indices `0, 3, 4, 7, 11, 15` are softkey LEDs too. [read from the service tables]
+
+**Startup LED animation** (`led_anim_tick`, `0x10ed`) runs every pass until IRAM `0x5a` is 1. A 16-bit phase counter (IRAM `0x58/0x59`, step `0x5b`, 2 by default and 1 if IO byte 2 bit 4 is set at power-up) drives **10 steps**. Brightness comes from the phase (ramp arithmetic not worked out) and goes into a shadow buffer at XDATA `0x36ec–0x370b` (LED *i* at `0x36ec + i`), which is sent each pass with the cmd `0x0c` writer. It stops when no step is still ramping. [read]
+
+| Step | LEDs (with their role) |
+|---|---|
+| 0 | 8 softkey k0, 10 ring k0, 9 ring k4, 11 softkey k4 |
+| 1 | 12 softkey k1, 14 ring k1, 13 ring k5, 15 softkey k5 |
+| 2 | 0 softkey k2, 2 ring k2, 1 ring k6, 3 softkey k6 |
+| 3 | 4 softkey k3, 6 ring k3, 5 ring k7, 7 softkey k7 |
+| 4 | 18 left, 23 stop |
+| 5 | 30 backlight/button, 16 up, 20 down, 21 play |
+| 6 | 22 right, 19 record |
+| 7 | 26 control, 27 view, 24 enter, 17 listen |
+| 8 | 25 scrollwheel ring |
+| 9 | 31 sound, 28 menu, 29 esc |
+
+The first four steps sweep the knob **columns** (knobs 0 and 4, then 1 and 5, 2 and 6, 3 and 7), which also confirms that knobs 0-3 and 4-7 are the two rows of the panel. [read]
+
+**LCD wiring** [read; pin roles inferred]. `lcd_write_byte` (`0x109f`) puts the byte on **Port D** (`IOD 0xB0`) and pulses **PC1**: clear, write data, set. **PC0 is command/data select.** `lcd_reset` (`0x10b6`) pulls **PC4** low, waits through a run of NOPs, then raises PC2, PC1, PC4. So the display is an **8-bit parallel (8080-style) bus: D0–D7 = Port D, PC0 = A0/RS, PC1 = WR strobe, PC2 = probably CS, PC4 = RESET**. It fits an ST7565-class controller (unconfirmed). These are FX2LP GPIO pins, so a replacement firmware can drive the LCD directly, with no PSoC involved.
+
+**UART / MIDI** [read; baud arithmetic inferred]. `uart_init` (`0xf50`): Timer 2 as baud generator (`T2CON 0x34`, `RCAP2 0xFFE8` = reload 24), `SCON0 0x50` (8-bit mode 1, receive on), serial interrupt at high priority. With a 24 MHz CPU clock and `CKCON 0xF7` that is **31,250 baud (MIDI)**. RX bytes go into a **200-byte ring buffer** at XDATA `0x3617` (write index `0x36e1`, read index `0x36e0`). TX writes `SBUF0` after waiting on a busy flag at `0x36e2`. **The firmware does no MIDI parsing**; running status and framing are the host's job. One port only.
+
+### 4.4 Boot and main loop [read]
+- **Vectors:** reset `0x0000` → `0x0059`; INT0 `0x0003` → `0x0bef`; INT1 `0x0013` → `0x0c16`; UART `0x0023` → `0x1046`; USB autovector `0x0043`/`0x0053` → `0x1f00`.
+- **`reset_entry` (`0x59`):** `SP = 0x60`, startup helper `0x11f7`, clear IRAM, load constants (including the touch-bit table), jump to `main`.
+- **`hw_init` (`0xec`):** port directions `OEA 0x08` (only PA3 out), `OEB 0xFF`, **`OEC 0xF7`** (all out except **PC3, an input**), `OED 0xFF`, `OEE 0xFF`. `CPUCS = (CPUCS & 0x18) | 0x0A` keeps the clock bits, enables **`CLKOUT`** (pin 100) and forces `CLKSPD0` (24 MHz). Then `usb_init`, `ep_config` (EP1 IN/OUT config `0xA0`, bulk), `uart_init`, `lcd_reset`, `ports_int_init`, `poll_input_i2c`.
+- **`main` (`0x12d`):** forever: `setup_handler`, `ep1_service`, `suspend_handler`, `led_anim_tick`, and every 16th pass `input_tick_report`.
+
+## 5. Host side
+
+### 5.1 Control set (Controller Editor package) [read]
+The installer holds **no firmware**: `NIHardwareService.exe` (x86 3.8 MB, x64 5.3 MB), `Controller Editor.exe`, the manual (5 languages), default maps and templates; the `.ndd` device files are empty stubs. `Kore2.ncs` names every control the host exposes:
+- **8 "Controller Buttons"** (softkeys) and **8 "Controller Knobs"** (with LED rings), in up to 7 knob pages per map.
+- A **scrollwheel** with its own LED ring; `Control`, `Sound`, `Esc`, `Enter`; transport `Stop`, `Start`, `Record`, `Prehear`; `F1`/`F2` and four arrow keys (fixed functions).
+- **2 pedal inputs and 2 footswitch ports** (no LEDs). These rear jacks are not yet located in the photos. The firmware's device info says 3 analog inputs (a KORE 1 value); the host handles 4 on the KORE 2 (5.3).
+
+F1+Control toggles "MIDI mode" and "KORE mode"; F2 opens an overview of display modes (Control, Knob Pages, Setup, Options; F1 = Templates). The Setup screen has exactly three parameters: **Contrast, Backlight, Touch Sens** ("touch-sensitivity of the eight Controller Knobs").
+
+### 5.2 `NIHardwareService.exe` (x86) [read]
+Classes (from RTTI): `NI::NHL2::SERVER::Kore2Kontrol`, `Kore1Kontrol`, `Controller@KORE`, `LCDDisplay`, `KORE::PictureFont`. Kore1 and Kore2 share nearly all methods through `Controller`; only one vtable slot (the name string) differs.
+
+**Transport.** Each sender builds `buf[0] = EP1 command; buf[1..] = payload` and calls `DeviceIoControl` (wrapper `0x4a4840`) with **IOCTL `0x80892018`**, an input of `1 + payload` bytes and a `0x200`-byte output buffer. The driver puts it on EP1 OUT (`NI::Caiaq::USBDevice::ioctlUSBMessage`).
+
+| Sender | EP1 command and payload |
+|---|---|
+| `0x4a7360` | cmd `0x0c` + 32-byte LED array (10 call sites) |
+| `0x4a73d0` | cmd `0x05` WRITE_IO |
+| `0x4a7440` | cmd `0x0f` + 32-byte config block (single caller `0x437ff0`, `sendConfig`) |
+| `0x4a74f0` | `08 00 01 b`: one LCD command byte |
+| `0x4a7550` | `08 00 02 b0 b1`: two-byte LCD command (e.g. contrast) |
+| `0x4a75c0` | `08 01 n data…`: LCD data block |
+| `0x4a7640` | cmd `0x08` variant, not fully read |
+| `0x4a7730` | cmd `0x01` GET_DEVICE_INFO |
+| `0x4a7b00` | cmd `0x0b` AUTO_MSG |
+| `0x4a74a0`, `0x4a77d0`, `0x4a78a0` | cmds `0x0e`, `0x14`, `0x13`: not handled by v10, presumably for other NI devices |
+
+**Config block** (`sendConfig` → `fillConfig` `0x440b90`; block zeroed first):
+- `buf[0..7]`: per knob, `max(touch_sensitivity, 1)` (helper `0x438310`; the value lives at `+0x1c` of each knob object).
+- `buf[8] = 2`: a constant.
+- `buf[9]`, `buf[10]` (helper `0x4382b0`): one bit per analog input object. Bit *i* of `buf[9]` is set if object *i*'s byte at `+7` is zero; bit *i* of `buf[10]` is set if its byte at `+0xc` is nonzero. In the KORE 2 setup code (5.3) objects 0 and 1 (the two **footswitch** inputs) are created with `+7 = 0` and `+0xc = 1`, and objects 2 and 3 (the pedals) keep the defaults `+7 = 1`, `+0xc = 0`. So in practice **`buf[9] = buf[10] = 0x03`**: both masks mark the first two inputs as switches. What the firmware or PSoC does with them is unknown. [read for the values, open for the use]
+
+**Settings and ranges.** Persisted as `Kore 2 Controller Backlight`, `… Display Contrast`, `… TouchSensivity 1` (and the same for Kore 1):
+- **Backlight:** 0–63 (default `0x3f`). Written into **element `0x1e` (30) of the 32-byte LED array**, which sets a dirty flag; the flush (`0x441090`) sends the **whole array** as cmd `0x0c`.
+- **Contrast:** stored as a float scaled by **1/63**, so the raw value is **0–63**, the range of an ST7565-style `0x81` "electronic volume" register; fits the `E2 A2 A1 81 <contrast> …` init OpenKoreBridge sends. [read for scaling, inferred for the register]
+- **Touch sensitivity:** one byte per knob, at least 1 when sent. The **host default is `0x6e` (110)**, set in the knob constructor, the same value the firmware uses.
+
+At least one drawing method (`0x440be0`) renders a **128 × 64** bitmap. Two other methods (`0x4420b0`, `0x442750`) pack bits into WRITE_IO (cmd `0x05`) messages that v10 only acknowledges, probably for other devices or an older protocol.
+
+### 5.3 Input decoding in the service [read]
+**Event receive path.** A thread (`0x4a7fa0`) loops on `DeviceIoControl` with **IOCTL `0x8089200c`** (a second variant `0x80892044` is used in another mode), a `0x400`-byte output buffer and no timeout. The driver completes it with a count followed by records `{u32 length; u32 p1; u32 p2; u8 data[length]}`, one per device report. Each record goes to `0x4a7da0`, which switches on `data[0]` (the EP1 command) and calls a registered `boost::function` listener with `(data + 1, context)`: cmd `2` encoders, cmd `3` analog, cmd `4` IO block, cmds `6`/`7` MIDI, cmd `0xe0` (special); all other commands are dropped. At session start (`0x4a7b00`) the service sends IOCTL `0x80892008` with value `10`, then **AUTO_MSG `0b ff 02 05`** (IO enable `0xff`, analog `2`, encoders `5` by default, overridable by two settings; v10 only checks "nonzero"). Other IOCTLs seen: `0x80892004` string descriptor query, `0x80892024`/`0x80892040` MIDI out, `0x80892804` read a 3-byte version/ID, `0x80892018` EP1 command (section 5.2).
+
+**Encoders (cmd `0x02`, `Controller::onERP` `0x4386a0`).** For each of 8 knobs the service picks two bytes of the 16-byte payload, `a = data[idxA]` and `b = data[idxB]`, with the knob → byte-pair table from `0x440ed0`:
+
+| Knob | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|---|
+| (a, b) | (7,5) | (12,14) | (15,13) | (0,2) | (3,1) | (8,10) | (11,9) | (4,6) |
+
+This is the same order as the Linux driver. Each pair goes through `Knob::update` (`0x401480`):
+1. **Noise / plausibility filter** (`0x401020`, adaptive hysteresis). The knob object keeps the last **accepted** pair `(Aa, Ab)`, the last **received** pair `(Pa, Pb)`, a counter, and direction states. For a new pair `(a, b)`:
+   - The first sample just initialises both pairs. Every later call adds **10** to the counter (`int(1000.0 / 100.0)`).
+   - `s = |a - Aa| + |b - Ab|`. If `s == 0` the sample is rejected.
+   - The threshold `t` starts at **9** (the controller's virtual method at slot 33 is `mov al, 9`). Then: `-1` if the counter is below 5000 and another `-1` if below 1000 (recent movement makes it easier to move again); if the counter is below 10000, `-1` for each of `a`, `b` that continues the direction of the last accepted move.
+   - **Geometry check** with the band `110..150` around the mid-point: if `a` and `b` are both outside the band, let `flag = 0` when they are on the same side (both below 110, or both above 150) and `flag = 1` when on opposite sides. If both values moved in the *same* direction: `t += 3` for `flag = 0`, `t -= 1` for `flag = 1`. If they moved in *opposite* directions: `t -= 1` for `flag = 0`, `t += 3` for `flag = 1`. (If one value did not move, or either lies inside the band, nothing is added.) This penalises changes that don't fit two signals 90 degrees apart.
+   - A saturated value (`0` or `0xFF`) gives `-1` and resets that value's trend.
+   - **Trend** against the last *received* sample: moving the same way as the previous trend gives `-1`, reversing gives `+1` (per value).
+   - A knob flag at `+0x2c` (zero from the constructor, no setter found) would give `-3`.
+   - If `s >= t` the pair is **accepted**: the direction of the move is stored, `(Aa, Ab) = (Pa, Pb) = (a, b)` and the counter resets. Otherwise `(Pa, Pb) = (a, b)` and the caller **keeps using the last accepted pair**, so no motion is reported.
+   In practice a stationary knob needs `|da| + |db|` of roughly **7 to 9 ADC counts** to move, less during continuous motion. A reference model with synthetic tests is in `tools/knob_model.py` (it reproduces the decode within 0.33 degrees on clean signals, rejects +/-2-count jitter, and tracks a slow turn). It is reconstructed from the code and **not validated on hardware**. [read; model unvalidated]
+2. **Decode** (`0x401250`), identical to Linux `decode_erp` but in floating point. With `H = 268`, `L = -7`, `R = H - L = 275`, `M = (H + L)/2 = 130`: `weight_b = clamp(|M - a| - (R/2 - 100)/2, 0, 100)`, `weight_a = 100 - weight_b`; `pos_b = (b - L) + 1.5R` (wrapped at `2R`) if `a < M`, else `H - b + R/2`; `pos_a = a - L` if `b > M`, else `H - a + R`. The result is `(pos_a*weight_a + pos_b*weight_b)` normalised to a 0–1 fraction of a turn. [read; the final normalisation inferred from the stack code]
+3. **First sample** is only stored (sentinel `-999.0`).
+4. **Unwrap** (`0x401390`): if the position jumped by more than ±0.5 since the last sample it counts a turn up or down, and returns `turns + position - offset`.
+5. **Quantise and report:** the change is rounded to steps of **1/400 turn** (resolution `0x190` set on every knob), ignored below one step (`0.0025`) and capped at **200 steps per report**; the result is the **negated** delta. The knob object also holds `low = -7`, `high = 268`, and `touch_sensitivity = 0x6e`. [read]
+
+**IO block (cmd `0x04`, `Controller::onIO` `0x441390`).**
+- **Wheel = `data[4]`**, an 8-bit absolute counter. The first value is stored. After that `d = new - old`, wrapped into `-128..127` (`d > 128 → d - 256`, `d < -128 → d + 256`), and an event of type `0x18` carrying **`-d`** is raised. [read]
+- **Buttons and touch** (`0x4385b0`): for every bit *i* of the block (byte `i >> 3`, mask `1 << (i & 7)`) it compares with the stored previous state and raises an `(index, newState)` event on change (up to 128 per report). There is no debounce on the host: the firmware debounces the knob-touch byte. [read]
+
+**Analog (cmd `0x03`, `Controller::onAnalog` `0x438500`).** For each of the KORE 2's **4 analog items** the service reads one **16-bit big-endian value** (`data[2i]*256 + data[2i+1]`) and runs `AnalogInput::process` (`0x426c30`):
+- The item holds a **12-bit full scale** (`0xFFF`), a learned `min`/`max` range (doubles at `+0x30`/`+0x28`, both initialised to `-1.0` = unset), and flags `+5` (learning range, default 1), `+6` (calibration finished), `+7` (see 5.2), `+0xc` (switch mode).
+- The raw value is normalised (`raw / max_raw`). While learning (`+5`/`+6`) it only updates `min`/`max`. This is the "Recalibrate" feature of the Controller Editor (move the pedal up, down and to the middle).
+- It then ignores the input if the learned range is smaller than **0.05**, and otherwise branches on `+0xc`:
+  - **Switch mode** (`0x426b30`): threshold = `(max - min) * 0.5`. The first reading is used to **learn the polarity** (a switch that is already "on" at start is treated as off). An event with value `1.0` or `0.0` is raised only when the state changes.
+  - **Pedal mode** (`0x426aa0`): `t = (norm - (min + 0.025·range)) / (range·(1 - 0.05))`, clamped to 0–1, reported only when it has moved by more than the item's step (`+0x20`, default `0.005`). A further comparison against `0.1` (constant at `0x63e910`) was not worked out.
+- **Which input is which:** the KORE 2 setup code makes **items 0 and 1 switches** (`+0xc = 1`, `+7 = 0`) and items 2 and 3 pedals. So the report order is **two footswitch ports, then two pedals** (which footswitch is "1" is not determined). The Kore 1 has 3 items (two switches, one pedal). [read for the flags, inferred for the jack names]
+
+**Event sizes:** up to 48 knob events (`0x30`), 128 button events, and 4 analog events per report. After building the list the handler calls a virtual method on the controller (`+0xa8` knobs, `+0xa0` buttons, `+0xa4` analog, `+0xac` wheel).
+
+### 5.4 LED and control-id mapping in the service [read]
+The service addresses controls by id: **buttons `0x1000000k`**, **knobs `0x2000000k`**. The LED refresh for the KORE 2 (`0x451860`, helper `0x4517c0`, brightness writer `0x4adc20`) works as follows:
+- **Button id -> LED:** a 16-entry table at `0x6508c0` (`28,30,26,24,27,29,31,25` then `22,20,16,18,17,19,21,23`) for ids 0-15, continued by a third block at `0x650900` (`4,0,12,8,11,15,3,7`) for ids 16-23. Ids 0-15 follow the IO-block bit order; **ids 16-23 are the 8 softkeys**.
+- **Knob *i*:** the ring LED is `ring[i] = 10,14,2,6,9,13,1,5` (table `0x650940`), set to the knob's value (float 0-1 at `+0x88`) if the knob is assigned, else off. The knob's paired softkey has id `19,18,17,16,20,21,22,23` (table `0x6508a0`), so knob 0 pairs with softkey id 19, knob 3 with id 16, knob 4 with id 20, and so on. An LED is lit with `1.0` when the control is assigned and "on", `0` otherwise.
+- `0x4adc20` clamps a float to 0-1, multiplies by the LED bank maximum (63) and calls the byte-level `setLED(index, value)` (virtual slot 0). Another function (`0x4adc70`) shapes the value with one of seven brightness curves (not read in detail).
+- Two further tables are unused by this routine: `0x650860` (0..7, identity) and `0x650880` (`30,28,26,24,31,29,27,25`), and a second ring order `0x650920` (`6,5,2,1,14,13,10,9`); the first two are referenced from a second code cluster (`0x4677xx`) and probably serve the KORE 1 layout. [inferred]
+- A display-mode field (`+0x13c`) changes which LEDs are lit while the overview/setup screens are shown (for example the softkeys that select a display mode are lit). Not read in detail.
+
+### 5.5 LCD protocol as the service uses it [read]
+The LCD class (`0x4aaa00-0x4aaf00`) keeps a **1,024-byte shadow framebuffer** (128 columns x 8 pages) at `+9` of the object and a contrast byte at `+4`, an invert flag at `+8`.
+
+**Init sequence** (`0x4aadf0`), each item sent as a one-byte command `08 00 01 xx` unless noted:
+`E2` (reset, only if requested) -> `A1` -> `C8` -> `A2` -> `2C` -> wait 100 ms -> `2E` -> wait 100 ms -> `2F` -> `27` -> **`81 <contrast>`** (two-byte command `08 00 02 81 c`, `c` = 0-63) -> `A6` normal or `A7` inverted -> `88` -> `EF` -> `AF` (display on). The buffer is then zeroed. This is the usual ST7565-class sequence (software reset, ADC select, COM direction, bias, three-step power-up, regulator ratio, electronic volume, display mode, display on). `88` and `EF` are not standard ST7565 commands, so the controller may be a compatible part. [read for the bytes, inferred for the meanings]
+
+The `kore2usb.sys` driver has its own table with `E2 A2 A1 81 c 2C 2E 2F 27 88 CC EF B0 00 10` (the one OpenKoreBridge replays). The differences (`CC` vs `C8`, order) suggest the controller ignores the low bits of those commands. [inferred]
+
+**Frame update** (`blit(x0, page0, x1, page1, src)`, `0x4aabf0`; full-screen wrapper `0x4aada0` calls it for columns 0-127, pages 0-7):
+1. For each page, the row is processed in **32-column chunks**. A chunk is compared with the shadow buffer; **only changed chunks are sent**.
+2. For a changed chunk: command `B0 | (page & 0x0F)` (`08 00 01 B0+p`), then a **two-byte column command** `0x10 | ((col >> 4) & 0x0F)`, `col & 0x0F` (`08 00 02 hi lo`), where **`col = x + 4`**: the controller RAM is wider than the 128 visible columns and the first visible column is RAM column 4.
+3. The pixel data follows as `08 01 n data...` blocks of **at most 32 bytes** (cmd `0x08`, type 1).
+4. The shadow buffer is updated and invert-fill uses `0x00`/`0xFF`.
+
+OpenKoreBridge's page packet is `08 00 03 B<page> 00 10` (page then a column address of 0, one three-byte command) followed by four 32-byte data packets. That addresses RAM column 0, while NI addresses RAM column 4, so the two differ by a 4-column offset. Whether that shifts the picture on this panel depends on the ADC/COM settings and was not tested. [read; effect unverified]
+
+## 6. What this means for the project
+
+- **Custom firmware can reuse everything in 4.3:** the LCD parallel bus, the I2C writes (LED, config), the I2C reads (`0x23`, `0x24`, `0x27`) and the UART MIDI are all visible in v10. The **PSoC side is known only from the host side**: what each I2C byte means at the bit level is inferred, and the PSoC firmware itself is not available (ISSP read, likely code-protected). [open]
+- **RAM-loading a test image** is the safe first experiment (no EEPROM write, a power cycle restores stock behaviour), subject to the `bcdDevice` check in 3.3. [unverified]
+- **Dumping U101 over USB** would need cmd `0x00`, which exists in v10 but may not exist in the stock older firmware; it can also write the EEPROM if misused. If `bcdDevice < 0x000A`, one would RAM-load v10 first (read-only on the EEPROM) and then use cmd `0x00`. Untried. The EEPROM's I2C address is unknown (probably `0x50–0x57`). [unverified]
+- **A host driver** only needs the EP1 protocol in section 4.2, which is almost fully known. It does not need the PSoC protocol.
+
+## 7. Open items
+
+- **Windows version check:** the decision to upload (the `bcdDevice` comparison) was read only on the Mac kext; the Windows upload itself matches the Mac one.
+- **Stock EEPROM firmware** is in no file here.
+- **Input decoding in the service** is now read (5.3). Still open there: what sets the knob flag `+0x2c`, the meaning of the analog item flag `+7`, what the config masks `buf[9]`/`buf[10]` do in the device, which footswitch jack is item 0, and the x64 build / `Controller Editor.exe`.
+- **Firmware code not read in detail:** `0x461–0x5ac` (GET_STATUS and feature requests), the exact LED ramp arithmetic, the I2C read-buffer handling in `0xad3` beyond debounce, the UART ISR body (`0x1046`).
+- **`kore2avs.sys`** and the Mac `NIUSBMIDIDriver` / prefpane not analysed (unlikely to add device facts).
+- **Hardware:** which PSoC (U203–U206, U400) holds which I2C address; where the pedal/footswitch jacks are; the LCD controller part number.
+
+## 8. Corrections made during analysis
+
+- The 8 "Controller Buttons" are ordinary softkeys. It is the **8 knobs** that are touch-sensitive (Linux `keycode_kore[]`: "8 softkeys" in IO byte 2, "touch sensitive knobs" in byte 3; manual: "touch-sensitivity of the eight Controller Knobs"). An earlier note had this backwards.
+- The firmware is **not** reloaded by `0xA0` once running (it stalls vendor requests). The `0xA0` upload applies to the *older* stock firmware. An earlier note assumed v10 itself accepted it.
+- The power-up touch default sends seven `0x6e` values, not eight (register-byte overwrite). An earlier note said eight.
+
+## 9. Ideas and planned work (not started)
+
+- **Protocol specification for the host driver (goal 1).** A standalone document that collects, without needing the disassembly: the EP1 command set and reply layouts (4.2), the report formats and decode rules (4.3, 5.3), the LED and LCD models, and the config block (5.2). It would be the input for an open-source driver and for a test tool. Waiting on more disassembly so it can be written once.
+- **Read-only bring-up tool** (libusb): print `bcdDevice`, send GET_DEVICE_INFO, enable AUTO_MSG and dump decoded reports. No writes. Needs a device and the `lsusb` check in 3.3.
+- **Reference decoder**: started. `tools/knob_model.py` covers the knob decode and noise filter (synthetic tests only). Still to do: `Knob::update` unwrap/quantise, the wheel, buttons and the analog items, and a test against recorded real reports once a device is available.
+- **PSoC protocol capture**: a logic-analyzer capture of `SV1` SDA/SCL during normal use would give the I2C bytes for 4.3 without touching the PSoC firmware.

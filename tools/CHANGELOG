@@ -1,0 +1,4 @@
+0.2.0  kore2_info: read up to 64 packets, add --quiet (AUTO_MSG off) and --version.
+       All tools print their version. Tarballs are named kore2-probe-<version>.tar.gz.
+0.1.1  kore2_info first version (read 8 packets; the 01 reply got lost in the report stream).
+0.1.0  kore2_probe first version (read-only descriptor dump).
