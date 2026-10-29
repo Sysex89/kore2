@@ -46,4 +46,13 @@ Build (Fedora):
    Close any program using the KORE (e.g. unload snd-usb-caiaq first if needed:
    sudo modprobe -r snd-usb-caiaq).
 
+5) sudo ./kore2_i2c --detach scan
+   sudo ./kore2_i2c --detach snapshot
+   READ-ONLY. Uses the firmware's raw I2C command to read from the five panel
+   chips (addresses 0x23-0x27) and compares with the device's own reports.
+   It cannot write and refuses any other address (the EEPROM is out of reach).
+   For `snapshot` please do not touch any knob or button while it runs, then
+   run it a second time while holding one knob turned slightly if you like
+   (say which one). Send back both outputs.
+
 Send back the full output of everything you ran (and kore2_ram.bin if it was made).

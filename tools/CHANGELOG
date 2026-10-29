@@ -1,3 +1,4 @@
+0.5.0  kore2_i2c: read-only raw-I2C view of the panel PSoCs (0x23..0x27) via EP1 cmd 0: scan, read, snapshot.
 0.4.0  kore2_a0: add dump-held --yes-hold-reset (CPUCS hold, two RAM passes, always release). Plain reads proved non-deterministic while the 8051 runs.
 0.3.0  kore2_a0: read-only 0xA0 test (cpucs, dump, read). Stages 1-2 of FIRMWARE_NOTES.md section 10.
 0.2.0  kore2_info: read up to 64 packets, add --quiet (AUTO_MSG off) and --version.
