@@ -16,7 +16,7 @@ RAM loading: NI's own drivers load firmware v10 into RAM with `0xA0` vendor requ
 
 ## Goal and layout
 
-The firmware target is **bare-metal C/asm for the KORE 2**. Nothing of that firmware exists yet. This directory is not a git repo and has no build system of its own. It holds two reference sources:
+The firmware target is **bare-metal C/asm for the KORE 2**. Nothing of that firmware exists yet. This directory is a git repo (branch `main`, tag `v0.2.0`; a whitelist `.gitignore` tracks only `CLAUDE.md`, `FIRMWARE_NOTES.md` and `tools/`, so `work/`, `drivers/` and the reference sources stay untracked). It has no build system of its own except `tools/Makefile`. It holds two reference sources:
 
 - `OpenKoreBridge-main/` is a third-party project (v0.9.0 Beta) that runs the *stock* KORE 2 firmware from a Raspberry Pi over USB. It is reference material for the device's USB protocol, LED map, LCD init sequence and input map. It is **not** firmware and does not run on the KORE 2's MCU.
 - `kore2teardown/` holds 25 unannotated teardown photos (JPEGs, all reviewed). Hardware inventory read from them is in the next section. The pinout, clock, EEPROM contents and bootloader behaviour are **not** documented anywhere here.
