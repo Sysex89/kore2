@@ -309,3 +309,35 @@ OpenKoreBridge's page packet is `08 00 03 B<page> 00 10` (page then a column add
 - **Read-only bring-up tool** (libusb): print `bcdDevice`, send GET_DEVICE_INFO, enable AUTO_MSG and dump decoded reports. No writes. Needs a device and the `lsusb` check in 3.3.
 - **Reference decoder**: started. `tools/knob_model.py` covers the knob decode and noise filter (synthetic tests only). Still to do: `Knob::update` unwrap/quantise, the wheel, buttons and the analog items, and a test against recorded real reports once a device is available.
 - **PSoC protocol capture**: a logic-analyzer capture of `SV1` SDA/SCL during normal use would give the I2C bytes for 4.3 without touching the PSoC firmware.
+
+## 10. Test plan: does v8 accept `0xA0`? (draft, nothing run)
+
+Goal: find out whether the stock v8 firmware takes Cypress-style `0xA0` vendor requests, in stages that each stop at the first failure. The EEPROM (U101) and the PSoCs are never written at any stage. Everything is on the buddy's unit, run by the buddy, via a new tool (`kore2_a0`, not written yet) that is read-only unless given an explicit flag.
+
+**Why this is mostly safe.** `0xA0` only touches 8051 RAM and CPUCS. The EEPROM is written only by `0xA2` (and `0xA9`-style helpers) or by firmware code driving I2C; **the tool must never send `0xA2`, `0xA3`, `0xA8` or `0xA9`**. A stalled request is an ordinary EP0 STALL with no side effect. A power cycle resets RAM and restores the stock firmware from U101. [inferred from the FX2 TRM, not tested]
+
+**Stage 0: already done.** Descriptors, `bcdDevice 0x0008`, EP1 `0x01` reply (v8 = v10 apart from fw version).
+
+**Stage 1: stall check, read only.** Control IN `bmRequestType 0xC0, bRequest 0xA0, wValue 0xE600, wLength 1` reads CPUCS.
+- STALL: v8 does not implement `0xA0` (like v10). Stop. RAM loading is not possible without the EEPROM.
+- Returns a byte: `0xA0` is implemented. Expect bit 0 (8051RES) = 0 and bits 4:3 = clock speed (`0x08`-ish for 48 MHz or `0x00` for 12 MHz, plus CLKOE).
+- Record the byte.
+
+**Stage 2: read code RAM (possible firmware dump with no EEPROM access).** If stage 1 works, read `0xA0` with `wValue` = address, 16 bytes at a time (the driver's chunk size), over `0x0000..0x1FFF` and compare against the v10 image layout. This would give the v8 binary for disassembly. Reading is side-effect free on RAM. Reads of the `0xE000+` register space are limited to CPUCS and the buffer RAM; skip it. If any read stalls, stop. This also answers the "contents of U101 firmware" question without touching U101, so it does not conflict with the "we won't dump yet" rule (that rule is about the EEPROM); confirm with the user before running it anyway.
+
+**Stage 3: write-and-read-back in unused RAM.** Pick an address inside the 16 KB RAM that stage 2 shows is zero/unused and far above v8's code (candidate `0x3000..0x3BFF`; confirm from the stage 2 dump). Write 16 bytes of a pattern, read them back, restore zeros. Needs the flag `--yes-write-ram`. Never write `0xE600` here. Proves the write path with no effect on running code.
+
+**Stage 4: RAM-load v10, the real test.** Exactly the NI sequence: write `01` to CPUCS (8051 held in reset), upload `work/fw/kore2_4712.bin` records in at most 16-byte chunks, write `00` to CPUCS. Expected result: the device drops off the bus and returns with `bcdDevice 0x000A` (v10 does its own RENUM). Checks:
+- `kore2_probe` shows `0x000A`; `kore2_info` shows fw 10.
+- **Unplug and replug.** Must return to `0x0008`. This proves nothing persistent changed.
+- Use `--quiet`-style behaviour: send only `01` and read reports. Do **not** send `0x00` (raw I2C), `0x0c` or `0x0f` in this stage. Raw I2C could address U101 or the PSoCs, and `0x0f` writes PSoC registers whose persistence is unknown.
+
+**Risks and mitigations.**
+- Holding the 8051 in reset (stage 4) with a failed upload leaves the device silent. Recovery is a power cycle (unplug USB). No PSoC or EEPROM state changed.
+- v10 `hw_init` configures ports, LCD reset and PSoC reads at start. These are what NI's drivers cause on every plug-in, so they are known-benign. [read, from NI driver behaviour]
+- The v8 image differs from v10 in unknown ways. If v8 treats `0xA0` unusually (for example a vendor request that is partly handled), stage 1 tells us before any write.
+- Linux's `snd-usb-caiaq` must be detached or unloaded during these stages, since it will bind the new descriptors.
+
+**Tool shape.** `kore2_a0 read-cpucs | read-ram <addr> <len> | write-ram <addr> <hex> --yes-write-ram | load <file> --yes-load-ram`. Default is read-only, prints the version, refuses any address >= `0xE000`, and has no code path for `0xA2`/`0xA9`. Version it as `0.3.0` with a CHANGELOG line and a new tarball.
+
+**Decisions needed before building:** whether stage 2 (dumping v8 code RAM) should be included, and whether the buddy is willing to run stage 4.
