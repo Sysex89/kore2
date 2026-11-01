@@ -1,0 +1,21 @@
+# fw: clean-room firmware for the KORE 2 (FX2LP, 8051)
+
+Plan `fw-A`: a stock-compatible clone (same caiaq EP1 protocol, so `libkore2` and `kore2view` work unchanged and act as the test oracle), loaded into **RAM only** with `tools/kore2_load`. A replug restores the stock firmware from U101. Nothing here writes the EEPROM or the PSoCs.
+
+Build: `make -C fw` (needs SDCC: `sudo dnf install sdcc` / `sudo apt install sdcc`; Fedora installs the tools as `sdcc-sdcc` and the Makefile finds either name). Images land in `fw/build/*.ihx`.
+
+| Milestone | Content | Status |
+|---|---|---|
+| M0 | Loader (`kore2_load`) and a test image that only counts in RAM (`m0/m0.c`) | built, not yet run on a device |
+| M1 | USB: descriptors copied from v8/v10, RENUM, EP0 | not started |
+| M2 | EP1 core: dispatcher, cmds `01` and `0b` | not started |
+| M3 | Inputs: I2C master, read `0x24`/`0x23`/`0x27`, reports `04`/`02`/`03`, touch debounce | not started |
+| M4 | Outputs: LEDs `0c`, config `0f`, startup animation (first PSoC writes) | not started |
+| M5 | LCD on Port D / PC0..PC4, cmd `08` | not started |
+| M6 | MIDI UART, cmds `06`/`07` | not started |
+
+## M0 run order (on the unit; see `tools/README.txt` step 6)
+
+`kore2_load peek` -> `kore2_load ramtest --yes-write-ram` -> `kore2_load load build/m0.ihx --yes-load-ram` -> `kore2_load peek 0x3e00 16` (expect `K2M0`, boots 1, counter above 0) -> replug.
+
+M0 touches no port and no peripheral. SDCC's startup code contains a write to SFR `0xA0` (IOC on the FX2), but only inside init loops whose length is the constant 0, so it is never executed; this was checked in the listing, not on hardware. The core clock stays at the 12 MHz that CPUCS=0 gives; later milestones set 24 MHz as v10 does.

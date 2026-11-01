@@ -118,6 +118,10 @@ KORE 2 → USB → patched `snd-usb-caiaq` (adds the `openkore_lcd_packet` sysfs
 
 `kore2view/` is an SDL3 app (`make -C kore2view`) that draws the front and rear plate and lights the widget for each decoded event, so a person pressing the real buttons can see whether libkore2's IO-bit mapping is right. `--replay records/<file>.txt` runs it without a device. Widget positions in `kore2view/src/layout.c` come from the product photos `front.jpg`/`back.jpg` (real arrangement and printed names); the bit-to-printed-name assignment is partly inferred (notably F1 = bit 4, F2 = bit 0, speaker button = Listen), so a wrong light is evidence about that inference as much as about libkore2. Run on the live device by the user, who reports the mapping checks out (no per-bit log kept). See `kore2view/README.md`.
 
+## fw (clean-room firmware, plan fw-A)
+
+`fw/` holds the SDCC firmware for the FX2LP (`make -C fw`; Fedora installs the tools as `sdcc-sdcc`). Plan `fw-A`: a stock-compatible clone (same caiaq EP1 protocol) loaded into RAM only with `tools/kore2_load`, so `libkore2` and `kore2view` are the test oracle. Milestones M0..M6 are in `fw/README.md`; only M0 (a counting test image) exists and it has not run on a device yet. Nothing there writes U101 or the PSoCs.
+
 ## Host driver and open questions
 
 `libkore2/` is the in-progress open-source host driver (C, libusb; `make -C libkore2 test` runs the device-free tests). It has never been run on hardware. `OPEN_QUESTIONS.md` lists every unanswered probe question, grouped, with how to answer each; update it when a result arrives instead of scattering questions through `FIRMWARE_NOTES.md`.

@@ -7,7 +7,7 @@ State as of tools 0.5.0 / libkore2 0.1.0. Everything measured so far came from *
 | # | Question | Why it matters | How to answer |
 |---|---|---|---|
 | A1 | **Partly answered (notes 10.5):** after `dump-held` the unit enumerates and answers EP1 `01` correctly (fw 8). Still unreported: what LEDs, LCD and knobs did right after the release, and whether the kernel driver re-attached. | Stage 4 depends on the same hold and release. | Device: ask the buddy. |
-| A2 | Does a `0xA0` **write** to RAM work (stage 3) and does loading v10 (stage 4) re-enumerate as `bcdDevice 0x000A` and revert on replug? | The only safe way to run test firmware. | Device: new `kore2_a0` stages, buddy agreed to stage 4. Not built. |
+| A2 | Does a `0xA0` **write** to RAM work (stage 3) and does loading v10 (stage 4) re-enumerate as `bcdDevice 0x000A` and revert on replug? | The only safe way to run test firmware. | Device: `kore2_load` 0.6.0 (`ramtest`, `load`) and the M0 test image `fw/build/m0.ihx` are built and parse-tested offline, **not yet run on the device** (steps in `tools/README.txt` item 6). The buddy agreed to stage 4. |
 | A3 | **Answered offline (notes 10.7):** v8's code stalls every request `>= 0x0C`, yet `0xA0` worked, so the FX2 core answers `0xA0` in hardware; a custom firmware need not implement it. | Closed. |
 | A4 | Why did CPUCS read back `0x00` right after writing `01`? | Is the readback reliable for confirming a hold? | Offline: FX2 TRM; Device: re-read after hold. |
 | A5 | Do other units also report `bcdDevice 0x0008` (and the same serial format)? Notes 10.7 argue a unit at `0x000A` should still take a RAM load (the core answers `0xA0`), untested. | Device: `kore2_probe` on a second unit; a v10 unit would test the claim. |

@@ -55,4 +55,26 @@ Build (Fedora):
    run it a second time while holding one knob turned slightly if you like
    (say which one). Send back both outputs.
 
+6) (kore2_load 0.6.0 and fw/build/m0.ihx; first test of loading our own code.)
+   Writes RAM only. Never touches U101 (the EEPROM) or the PSoCs. Unplugging
+   restores the stock firmware. Do these in order and stop at the first failure.
+   a) sudo ./kore2_load peek 0x3e00 16
+      Holds the 8051 for about a second, reads, releases. Expect garbage bytes.
+   b) sudo ./kore2_load ramtest --yes-write-ram
+      Holds the 8051, saves 256 bytes of RAM, writes a pattern, reads it back,
+      restores the original, verifies, releases. Expect "pattern write +
+      readback ... OK" and "original bytes restored and verified: yes".
+   c) sudo ./kore2_load load m0.ihx --yes-load-ram
+      Replaces the stock firmware in RAM with a 308-byte test program that
+      only counts. The KORE then stops answering (lights and knobs stop; that
+      is expected, the real firmware is gone from RAM).
+   d) sleep 1; sudo ./kore2_load peek 0x3e00 16
+      Expect 4b 32 4d 30 (the text K2M0), then 01 (boots), and a non-zero
+      counter at offset 8. Run it once more: boots should read 02 and the
+      counter should be larger.
+   e) Unplug the KORE for 5 seconds and replug. It must behave as before
+      (bcdDevice 0x0008 in `./kore2_probe`).
+   If any step prints "8051 LEFT IN RESET", just unplug and replug and send
+   the output. Send back the full output of every step.
+
 Send back the full output of everything you ran (and kore2_ram.bin if it was made).
