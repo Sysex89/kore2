@@ -75,7 +75,15 @@ void k2_fx2_close(k2_fx2 *f)
     free(f);
 }
 
-/* ---- the only two ways this file talks to the device ---- */
+int k2_fx2_get_descriptor(k2_fx2 *f, uint8_t type, uint8_t index, uint16_t langid, uint8_t *buf, int len)
+{
+    if (len > 255)
+        len = 255; /* what hosts ask for; also keeps every descriptor of interest whole */
+    return libusb_control_transfer(f->h, 0x80, 6, (uint16_t)(type << 8 | index), langid, buf, (uint16_t)len,
+                                   TIMEOUT_MS);
+}
+
+/* ---- the only two ways this file talks to the device's RAM ---- */
 
 static int ram_read(k2_fx2 *f, unsigned addr, uint8_t *buf, unsigned len, const k2_fx2_cb *cb, const char *stage)
 {

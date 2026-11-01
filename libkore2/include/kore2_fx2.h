@@ -15,6 +15,10 @@
  * EP1, or reaches the EEPROM (U101) or the PSoCs. A power cycle restores the
  * stock firmware from U101.
  *
+ * It also reads: standard GET_DESCRIPTOR (k2_fx2_get_descriptor), which every
+ * firmware answers and which changes nothing, so the firmware bench can compare
+ * a clone's descriptors with stock's.
+ *
  * Release policy: the 8051 is only released when RAM is known to be good.
  *   peek     reads only, so it always releases.
  *   ramtest  releases only if the original bytes were restored and verified.
@@ -89,6 +93,12 @@ k2_fx2_result k2_fx2_ramtest(k2_fx2 *f, unsigned addr, int *pattern_ok, const k2
  * firmware is only lost once the test has passed), clear all 16 KB, write the
  * image, read all 16 KB back, release. */
 k2_fx2_result k2_fx2_load(k2_fx2 *f, const k2_image *im, int ramtest_first, const k2_fx2_cb *cb);
+
+/* Standard GET_DESCRIPTOR straight from the device (not the kernel's cache):
+ * type 1 device, 2 config, 3 string (langid 0x0409 for 1..n), 6 qualifier,
+ * 7 other-speed config. Returns the byte count, or a negative libusb error
+ * (LIBUSB_ERROR_PIPE = -9 when the device stalls the request). */
+int k2_fx2_get_descriptor(k2_fx2 *f, uint8_t type, uint8_t index, uint16_t langid, uint8_t *buf, int len);
 
 #ifdef __cplusplus
 }
