@@ -349,7 +349,8 @@ static void job_peek(fw_worker *w)
     k2_fx2 *f = open_dev(w);
     if (!f)
         return;
-    k2_fx2_cb cb = {cb_log, NULL, NULL};
+    cb_ctx c = {w, -1, -1}; /* cb_log reads the worker from here */
+    k2_fx2_cb cb = {cb_log, NULL, &c};
     if (k2_fx2_peek(f, M0_ADDR, b, PEEK_LEN, &cb) == K2_FX2_OK) {
         store_peek(w, b);
         SDL_LockMutex(w->lock);
