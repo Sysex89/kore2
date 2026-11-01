@@ -1,0 +1,83 @@
+# fw-A milestones
+
+Plan: a clean-room, stock-compatible firmware for the KORE 2's FX2LP, loaded into **RAM only**, so `libkore2` and `kore2view` can test every step. Confidence labels follow `FIRMWARE_NOTES.md`: **[measured]** on the buddy's unit, **[read]** from a disassembly, **[inferred]**, **[open]**. Section numbers refer to that file.
+
+## Rules for every milestone
+
+- **RAM only.** No write to U101 (EEPROM) and no PSoC write before M4. A replug restores the stock firmware. The EEPROM stays untouched until a verified backup exists (A6, A7).
+- **Each milestone ends with** a tarball from `tools/package.sh`, exact steps for the buddy, and the results written into `OPEN_QUESTIONS.md` / `FIRMWARE_NOTES.md`. The owner has no unit of their own (E4), so one device run is one round trip. Keep steps small and ordered, each stopping at the first failure.
+- **Oracle.** Where possible a milestone is judged by comparing the clone against stock v8 with the same tool and the same inputs, not by eye.
+- **Reload without replug** should work once M1 exists, because the FX2 core answers `0xA0` itself (10.7). Confirm it in M1; it makes later iterations cheaper.
+- **Image budget.** Code and data share the 16 KB RAM. v10 is 4,840 bytes, so there is room. Stock's data lives around XDATA `0x3600`; keep ours at fixed, documented addresses so `kore2_load peek` can inspect them.
+- **Toolchain:** SDCC, small model, `--code-loc 0x0000`, built by `make -C fw`.
+
+## M0: loader and a program that only counts (built, not run)
+
+- `tools/kore2_load` (hold, clear, write, read back, release) and `m0/m0.c`.
+- **Done when** the buddy's run (`tools/README.txt` item 6) shows: `ramtest` OK and restored, `load` verified, `peek 0x3e00 16` shows `K2M0`, boots 1, counter above 0, a second `peek` shows boots 2 and a larger counter, and a replug restores `bcdDevice 0x0008`.
+- **Answers:** A2 (does a RAM write and load work on v8). Everything below depends on it.
+- **If it fails:** stop and look at where. A refused write points at the `0xA0` path, a hang at the hold or release. Do not start M1.
+
+## M1: USB enumeration
+
+- **Scope.** RENUM with a DISCON pulse. EP0 setup handling for GET_DESCRIPTOR (types 1, 2, 3, 6, 7), SET/GET_CONFIGURATION, SET/GET_INTERFACE, GET_STATUS, CLEAR/SET_FEATURE. Stall other requests `>= 0x0C`. USB-reset and high-speed interrupts selecting the HS or FS config. No EP1 service yet.
+- **Descriptors** [read, 4.1; v8 measured]: `17cc:4712`, class `ff/ff/ff`, EP0 64, one configuration, interface 0 with alt 0 and alt 1 (bulk `0x01` OUT / `0x81` IN, 512 in HS), strings `Native Instruments`, `Kore controller 2`, serial. v8's copy is at `0x166` of `work/fw/kore2_v8_ram.bin`.
+- **Decisions.**
+  - `bcdDevice`: use a value distinct from stock so `kore2view` and a person can tell the clone from v8. Recommended: yes. NI's own loaders compare against `0x000A`, which is irrelevant on Linux.
+  - Serial: read the unit's own with `kore2_load peek 0x252 16` before loading, or use the placeholder. Do not put a real serial into a committed file.
+  - MaxPower: v8 reports 400 mA, v10 210 mA. The measured unit uses 400, so copy that.
+- **Done when** after `load` the device re-enumerates; `lsusb -v` and `kore2_probe` differ from stock only in `bcdDevice` (and serial if placeholder); `0xA0` still answers so the image can be reloaded without a replug; a replug returns `0x0008`.
+- **Risk.** A bad descriptor leaves a device the host cannot talk to except through `0xA0`; recovery is a replug.
+
+## M2: EP1 core
+
+- **Scope.** Poll EP1 OUT, dispatch on byte 0, echo the command into EP1 IN byte 0, zero the IN buffer for replies [read, 4.2]. Commands `01` (device info, 15 bytes), `0b` (AUTO_MSG flags to three bytes), `05` and `09` (acknowledge only), anything else to the default reply.
+- **v8's `01` reply** [measured]: `01 08 00 02 08 03 20 00 00 00 00 00 01 01 02`. Keep every byte except `fw_version`, which is a decision (stay `8` for compatibility, or change and check that `libkore2` copes).
+- **Conformance script (new).** A fixed list of EP1 commands whose replies are deterministic, run against stock and the clone, replies diffed byte for byte. Add as `tools/` in this milestone.
+- **Done when** the conformance diff is empty apart from the agreed fields, and `kore2_info` / `kore2ctl` behave the same on both.
+
+## M3: inputs (I2C reads only)
+
+- **Scope.** I2C master. Read `0x23` (16 bytes, encoders), `0x24` (7 bytes, IO block), `0x27` (9 bytes, analog). INT1 (PA1) flags encoders. INT0 (PA0) with PC3 selects `0x24` or `0x27`. Unsolicited reports `04`, `02`, `03`, one per pass, in the stock priority order [read, 4.2]. Gated by the AUTO_MSG flags. Touch debounce with the press and release timers of 4.3 [read].
+- **To confirm in the disassembly:** whether stock drives the FX2's hardware I2C controller or bit-bangs. Routines `0xc79`, `0xc8b`, `0xc9d`.
+- **No PSoC config here.** The PSoCs keep the configuration v8 gave them at power-up, since a RAM load does not power-cycle them. Sending config is M4. A clone flashed to U101 would have to send it, so this is a gap to close before goal 3 persistence.
+- **Done when**
+  - `kore2view` live lights the same widgets as under stock;
+  - `kore2ctl record` from the clone and from stock agree on report types, lengths, idle jitter and rates (about 1.0 s and 1.18 s heartbeats, C7);
+  - the touch bits behave as under stock (C4, 10.6).
+- **Open:** C1 (steps per turn), C5, C6 (analog jack order) stay host-side questions; the clone just forwards bytes.
+
+## M4: outputs (first PSoC writes)
+
+- **Scope.** `0c` DIMM_LEDS: two I2C writes, `0x20` + LED 0..15 to `0x25` and `0x20` + LED 16..31 to `0x26`. `0f` config: `10 buf[0..8]` to `0x24` and `10 buf[8] buf[9] buf[10]` to `0x27`. Power-up default touch values (stock sends only seven of the eight `0x6e` values, a latent off-by-one; sections 4.3 and 8). Startup LED animation (`led_anim_tick`, 10 steps); the ramp arithmetic is not worked out [open], so an equivalent animation is acceptable.
+- **Before running:** write down the exact bytes that will go to each address and have the owner look at them. LED chips looked write-only (B4); NI sends `0c` and `0f` on every plug-in, so both are known-benign, but their persistence inside the PSoCs is not (B3, D5). Order: LEDs first, `0f` last.
+- **Done when** `kore2ctl led <i> <v>` lights what the tables say for all 32 indices (D1, including 25 = wheel ring and 30 = backlight); brightness behaves like stock (D2); a host `0f` changes touch sensitivity as under stock (D5).
+
+## M5: LCD
+
+- **Scope.** Port D data, PC0 A0/RS, PC1 WR strobe (clear, write, set), PC2 likely CS, PC4 RESET with the reset pulse [read, 4.3; pin roles inferred]. EP1 cmd `08` type 0 command / type 1 data, up to 32 bytes. The host does the init sequence.
+- **Done when** the `libkore2` LCD pattern renders correctly; D4 is answered (column offset 4 vs 0, contrast range, controller part from a photo of the module); no write pacing is needed beyond the host's.
+
+## M6: MIDI
+
+- **Scope.** UART0 mode 1 at 31,250 baud, Timer 2 as baud source, 200-byte RX ring, high-priority serial ISR. `06` MIDI_READ as the highest-priority unsolicited report, `07` MIDI_WRITE on port 0. No MIDI parsing on the device [read, 4.3].
+- **Clock caveat [open].** v8 left CPUCS at `0x00` (12 MHz) when read in stage 1 [measured, 10.1]; v10 sets `0x0A` (24 MHz, CLKOUT on). The baud constants depend on which. Check v8's CKCON and Timer 2 setup in the dump before writing this, and decide the clone's clock once, in M1.
+- **Done when** a MIDI cable from OUT to IN returns the bytes sent (D6).
+
+## Parity gate
+
+After M6 the clone should replace stock for every feature `libkore2` uses. Record the result as a table of conformance diffs, then decide goal 3.
+
+## After parity (sketch, not scheduled)
+
+- Class-compliant USB-MIDI firmware: new descriptors, knob decode on the 8051 (fixed-point port of `libkore2`'s decode), LED and LCD control over MIDI/SysEx.
+- Persistence in U101 only after A6 (read and back up the EEPROM, with owner approval) and A7 (a recovery path if a bad image is written, e.g. JP2 or an FX2 boot-mode strap, unverified).
+
+## kore2view as the bench (proposed)
+
+| With | kore2view gains |
+|---|---|
+| M1/M2 | Header shows `bcdDevice` and `fw_version` from cmd `01`, so each run states which image it is looking at |
+| M3 | An "expect" replay mode: run a recorded stock capture against the live clone and flag the first divergence |
+| M4 | An output panel: click a widget to light its LED, a slider for brightness (writes to the device; opt-in flag) |
+| M5 | A button that sends the LCD test pattern |

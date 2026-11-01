@@ -4,6 +4,8 @@ Plan `fw-A`: a stock-compatible clone (same caiaq EP1 protocol, so `libkore2` an
 
 Build: `make -C fw` (needs SDCC: `sudo dnf install sdcc` / `sudo apt install sdcc`; Fedora installs the tools as `sdcc-sdcc` and the Makefile finds either name). Images land in `fw/build/*.ihx`.
 
+Detail, acceptance tests, risks and open decisions for each milestone: [`MILESTONES.md`](MILESTONES.md).
+
 | Milestone | Content | Status |
 |---|---|---|
 | M0 | Loader (`kore2_load`) and a test image that only counts in RAM (`m0/m0.c`) | built, not yet run on a device |
