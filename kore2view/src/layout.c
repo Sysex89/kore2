@@ -12,7 +12,7 @@
  *
  * What is still INFERRED (this is what the tool is there to test):
  *  - F1 = IO bit 4 and F2 = IO bit 0. FIRMWARE_NOTES calls them View and Menu (Linux
- *    driver comments); the buddy's recorded press order for byte 0 was bits 2 6 4 0 3 5,
+ *    driver comments); the tester's recorded press order for byte 0 was bits 2 6 4 0 3 5,
  *    which is Control, Sound, F1, F2, Enter, Esc in the device's reading order only if
  *    F1 = bit 4 and F2 = bit 0.
  *  - The speaker button is "Listen" (bit 12); it followed Record in the capture.

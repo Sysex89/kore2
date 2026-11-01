@@ -12,7 +12,7 @@ The device is the Native Instruments KORE 2 controller (USB VID `0x17cc`, PID `0
 
 Suggested order: use goal 1's tooling to learn the PSoC protocol (v10's EP1 command `0x00` is a raw I2C passthrough, untested), then build the driver, then load a custom firmware **into RAM only** first so a power cycle restores stock behaviour. No EEPROM or PSoC write before a verified backup. The user has said not to dump the EEPROM yet.
 
-RAM loading: NI's own drivers load firmware v10 into RAM with `0xA0` vendor requests (Mac kext `downloadFirmware`, disassembled), and only when the device's `bcdDevice` is below `0x000A`. So the stock EEPROM firmware is older and accepts `0xA0`, while v10 itself stalls every vendor request. **First check (done, read-only): `lsusb -v -d 17cc:4712` → `bcdDevice` = `0x0008`** (the user's buddy's unit, the only one measured so far and the one the tools are run on; serial string `SN-7357mwh0`, vendor class `ff/ff/ff`, bMaxPacketSize0 64). So the EEPROM firmware is v8, older than v10, and NI's driver would reload it. This is consistent with `0xA0` being accepted, but that is not yet tested on the device. If a unit ever reads `0x000A`, RAM loading should still work, because v8's own code stalls `0xA0` yet it was answered, so the FX2 core handles `0xA0` in hardware (`FIRMWARE_NOTES.md` 10.7; not tested on a v10 unit). Details in `docs/FIRMWARE_NOTES.md`. `tools/kore2_probe.c` (read-only libusb descriptor dump, `make -C tools`) confirmed the v8 descriptors match v10 apart from MaxPower (400 vs 210 mA).
+RAM loading: NI's own drivers load firmware v10 into RAM with `0xA0` vendor requests (Mac kext `downloadFirmware`, disassembled), and only when the device's `bcdDevice` is below `0x000A`. So the stock EEPROM firmware is older and accepts `0xA0`, while v10 itself stalls every vendor request. **First check (done, read-only): `lsusb -v -d 17cc:4712` → `bcdDevice` = `0x0008`** (the tester's unit, the only one measured so far and the one the tools are run on; serial string `SN-7357mwh0`, vendor class `ff/ff/ff`, bMaxPacketSize0 64). So the EEPROM firmware is v8, older than v10, and NI's driver would reload it. This is consistent with `0xA0` being accepted, but that is not yet tested on the device. If a unit ever reads `0x000A`, RAM loading should still work, because v8's own code stalls `0xA0` yet it was answered, so the FX2 core handles `0xA0` in hardware (`FIRMWARE_NOTES.md` 10.7; not tested on a v10 unit). Details in `docs/FIRMWARE_NOTES.md`. `tools/kore2_probe.c` (read-only libusb descriptor dump, `make -C tools`) confirmed the v8 descriptors match v10 apart from MaxPower (400 vs 210 mA).
 
 ## Repository layout
 
@@ -23,9 +23,9 @@ Tracked:
 - `libkore2/`: host driver library and `kore2ctl`.
 - `kore2view/`: SDL3 mapping checker.
 - `fw/`: the clean-room firmware (SDCC) and its milestones.
-- `tools/`: the probe kit sent to the buddy as `kore2-probe-<ver>.tar.gz` (`package.sh`; C tools, `README.txt` with run steps).
+- `tools/`: the probe kit sent to the tester as `kore2-probe-<ver>.tar.gz` (`package.sh`; C tools, `README.txt` with run steps).
 - `analysis/`: reverse-engineering scripts that run here, never on the device (`fx2extract.py`, `fx2parse.py`, `kore2_names.r2`, `knob_model.py`).
-- `captures/`: `kore2ctl record` captures from the buddy's unit (no serial inside); replay input for `kore2view` and libkore2.
+- `captures/`: `kore2ctl record` captures from the tester's unit (no serial inside); replay input for `kore2view` and libkore2.
 
 Local only (untracked):
 - `reference/`: third-party inputs. `OpenKoreBridge-main/` (a Pi project that drives the *stock* firmware; reference for the USB protocol, LED map, LCD init and input map, **not** firmware), `drivers/` (NI installers), `kore2teardown/` (25 teardown photos), `front.jpg`/`back.jpg` (product photos behind `kore2view`'s layout).

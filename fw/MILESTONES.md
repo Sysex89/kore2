@@ -1,11 +1,11 @@
 # fw-A milestones
 
-Plan: a clean-room, stock-compatible firmware for the KORE 2's FX2LP, loaded into **RAM only**, so `libkore2` and `kore2view` can test every step. Confidence labels follow [`docs/FIRMWARE_NOTES.md`](../docs/FIRMWARE_NOTES.md): **[measured]** on the buddy's unit, **[read]** from a disassembly, **[inferred]**, **[open]**. Section numbers refer to that file.
+Plan: a clean-room, stock-compatible firmware for the KORE 2's FX2LP, loaded into **RAM only**, so `libkore2` and `kore2view` can test every step. Confidence labels follow [`docs/FIRMWARE_NOTES.md`](../docs/FIRMWARE_NOTES.md): **[measured]** on the tester's unit, **[read]** from a disassembly, **[inferred]**, **[open]**. Section numbers refer to that file.
 
 ## Rules for every milestone
 
 - **RAM only.** No write to U101 (EEPROM) and no PSoC write before M4. A replug restores the stock firmware. The EEPROM stays untouched until a verified backup exists (A6, A7).
-- **Each milestone ends with** a tarball from `tools/package.sh`, exact steps for the buddy, and the results written into `docs/OPEN_QUESTIONS.md` / `docs/FIRMWARE_NOTES.md`. The owner has no unit of their own (E4), so one device run is one round trip. Keep steps small and ordered, each stopping at the first failure.
+- **Each milestone ends with** a tarball from `tools/package.sh`, exact steps for the tester, and the results written into `docs/OPEN_QUESTIONS.md` / `docs/FIRMWARE_NOTES.md`. The owner has no unit of their own (E4), so one device run is one round trip. Keep steps small and ordered, each stopping at the first failure.
 - **Oracle.** Where possible a milestone is judged by comparing the clone against stock v8 with the same tool and the same inputs, not by eye.
 - **Reload without replug** should work once M1 exists, because the FX2 core answers `0xA0` itself (10.7). Confirm it in M1; it makes later iterations cheaper.
 - **Image budget.** Code and data share the 16 KB RAM. v10 is 4,840 bytes, so there is room. Stock's data lives around XDATA `0x3600`; keep ours at fixed, documented addresses so `kore2_load peek` can inspect them.
@@ -14,7 +14,7 @@ Plan: a clean-room, stock-compatible firmware for the KORE 2's FX2LP, loaded int
 ## M0: loader and a program that only counts (built, not run)
 
 - `tools/kore2_load` (hold, clear, write, read back, release) and `m0/m0.c`. The same steps and checks run from `kore2view`'s firmware column (both use `libkore2/src/kore2_fx2.c`).
-- **Done when** the buddy's run (`tools/README.txt` item 6) shows: `ramtest` OK and restored, `load` verified, `peek 0x3e00 16` shows `K2M0`, boots 1, counter above 0, a second `peek` shows boots 2 and a larger counter, and a replug restores `bcdDevice 0x0008`.
+- **Done when** the tester's run (`tools/README.txt` item 6) shows: `ramtest` OK and restored, `load` verified, `peek 0x3e00 16` shows `K2M0`, boots 1, counter above 0, a second `peek` shows boots 2 and a larger counter, and a replug restores `bcdDevice 0x0008`.
 - **Answers:** A2 (does a RAM write and load work on v8). Everything below depends on it.
 - **If it fails:** stop and look at where. A refused write points at the `0xA0` path, a hang at the hold or release. Do not start M1.
 

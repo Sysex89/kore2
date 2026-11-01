@@ -1,4 +1,4 @@
-# kore2ctl record excerpt: knob 1 (buddy turned it slowly clockwise), 02 reports only, first 10 s
+# kore2ctl record excerpt: knob 1 (the tester turned it slowly clockwise), 02 reports only, first 10 s
 4 02 79 b4 09 fa 19 6f ad 16 fb 70 b1 1a fd 8f 8d 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
 3351 02 79 b4 09 fa 18 6c ad 18 fb 6f b1 1b fd 8f 8d 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
 3402 02 79 b4 0a fa 18 69 ae 1b fb 70 b1 1b fd 8f 8d 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00

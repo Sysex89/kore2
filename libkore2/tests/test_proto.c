@@ -208,7 +208,7 @@ static void test_debounce(void)
     CHECK(k2_state_feed(&s, r, 8, ev, 8) == 1 && ev[0].value == 0);
 }
 
-/* ---- replay of real captures (tests/data, from the buddy's unit; see FIRMWARE_NOTES.md 10.6) ---- */
+/* ---- replay of real captures (tests/data, from the tester's unit; see FIRMWARE_NOTES.md 10.6) ---- */
 struct rec { long ms; k2_event e; };
 static struct rec R[4096];
 static int nr;
