@@ -8,7 +8,7 @@ Detail, acceptance tests, risks and open decisions for each milestone: [`MILESTO
 
 | Milestone | Content | Status |
 |---|---|---|
-| M0 | Loader (`kore2_load`) and a test image that only counts in RAM (`m0/m0.c`) | built, not yet run on a device |
+| M0 | Loader (`kore2_load`) and a test image that only counts in RAM (`m0/m0.c`) | passed on the tester's unit (2026-11-01) |
 | M1 | USB: descriptors copied from v8/v10, RENUM, EP0 | not started |
 | M2 | EP1 core: dispatcher, cmds `01` and `0b` | not started |
 | M3 | Inputs: I2C master, read `0x24`/`0x23`/`0x27`, reports `04`/`02`/`03`, touch debounce | not started |
@@ -22,4 +22,4 @@ Easiest: `kore2view --detach`, pick `m0.ihx`, LOAD twice, wait for the checks, r
 
 `kore2_load peek` -> `kore2_load ramtest --yes-write-ram` -> `kore2_load load build/m0.ihx --yes-load-ram` -> `kore2_load peek 0x3e00 16` (expect `K2M0`, boots 1, counter above 0) -> replug.
 
-M0 touches no port and no peripheral. SDCC's startup code contains a write to SFR `0xA0` (IOC on the FX2), but only inside init loops whose length is the constant 0, so it is never executed; this was checked in the listing, not on hardware. The core clock stays at the 12 MHz that CPUCS=0 gives; later milestones set 24 MHz as v10 does.
+M0 touches no port and no peripheral. SDCC's startup code contains a write to SFR `0xA0` (IOC on the FX2), but only inside init loops whose length is the constant 0, so it is never executed; this was checked in the listing, not on hardware. M0 does not touch CPUCS, so it runs at the clock stock left: 24 MHz on the tester's unit (measured from the count rate, `docs/FIRMWARE_NOTES.md` 10.8). Later milestones set the clock themselves.

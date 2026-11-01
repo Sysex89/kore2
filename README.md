@@ -16,8 +16,8 @@ Everything known about the device was learned by reading NI's driver installers 
 |---|---|
 | Protocol notes (`docs/`) | USB protocol, LED map, LCD and input reports largely understood |
 | `libkore2` | Decodes buttons, knobs, wheel and touch; pedals are passed through raw |
-| `kore2view` | Input mapping confirmed on the real unit; firmware test bench built, not yet run on the unit |
-| `fw/` | First test image (M0) built, not yet run on the unit |
+| `kore2view` | Input mapping confirmed on the real unit; firmware test bench ran M0 on the unit |
+| `fw/` | First test image (M0) runs on the unit; next is M1 (USB enumeration) |
 
 **Safety.** The controller boots from a small EEPROM, and its panel runs on five PSoC chips. Nothing in this project writes either of them. Test firmware goes into the USB chip's RAM only, so **unplugging the controller always brings the original firmware back**.
 

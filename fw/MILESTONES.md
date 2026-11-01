@@ -11,12 +11,13 @@ Plan: a clean-room, stock-compatible firmware for the KORE 2's FX2LP, loaded int
 - **Image budget.** Code and data share the 16 KB RAM. v10 is 4,840 bytes, so there is room. Stock's data lives around XDATA `0x3600`; keep ours at fixed, documented addresses so `kore2_load peek` can inspect them.
 - **Toolchain:** SDCC, small model, `--code-loc 0x0000`, built by `make -C fw`.
 
-## M0: loader and a program that only counts (built, not run)
+## M0: loader and a program that only counts (passed on the device 2026-11-01; replug step not logged)
 
 - `tools/kore2_load` (hold, clear, write, read back, release) and `m0/m0.c`. The same steps and checks run from `kore2view`'s firmware column (both use `libkore2/src/kore2_fx2.c`).
 - **Done when** the tester's run (`tools/README.txt` item 6) shows: `ramtest` OK and restored, `load` verified, `peek 0x3e00 16` shows `K2M0`, boots 1, counter above 0, a second `peek` shows boots 2 and a larger counter, and a replug restores `bcdDevice 0x0008`.
 - **Answers:** A2 (does a RAM write and load work on v8). Everything below depends on it.
 - **If it fails:** stop and look at where. A refused write points at the `0xA0` path, a hang at the hold or release. Do not start M1.
+- **Result [measured, notes 10.8]:** every check passed from `kore2view` (counter about 93,800/s, which puts the core at 24 MHz, inherited from v8). The saved log ends before the replug, so the last criterion rests on the tester's word until a log shows it.
 
 ## M1: USB enumeration
 
@@ -61,7 +62,7 @@ Plan: a clean-room, stock-compatible firmware for the KORE 2's FX2LP, loaded int
 ## M6: MIDI
 
 - **Scope.** UART0 mode 1 at 31,250 baud, Timer 2 as baud source, 200-byte RX ring, high-priority serial ISR. `06` MIDI_READ as the highest-priority unsolicited report, `07` MIDI_WRITE on port 0. No MIDI parsing on the device [read, 4.3].
-- **Clock caveat [open].** v8 left CPUCS at `0x00` (12 MHz) when read in stage 1 [measured, 10.1]; v10 sets `0x0A` (24 MHz, CLKOUT on). The baud constants depend on which. Check v8's CKCON and Timer 2 setup in the dump before writing this, and decide the clone's clock once, in M1.
+- **Clock [measured, 10.8].** v8 runs at 24 MHz like v10 (its `hw_init` writes `0x0A` into CPUCS; the stage 1 read of `0x00` was the readback, not the register). The 24 MHz baud constants apply. The clone should still set CPUCS itself in M1 rather than inherit it.
 - **Done when** a MIDI cable from OUT to IN returns the bytes sent (D6).
 
 ## Parity gate

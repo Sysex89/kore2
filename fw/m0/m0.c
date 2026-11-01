@@ -16,8 +16,9 @@
  * second, then "kore2_load peek 0x3e00 16" shows 4b 32 4d 30, boots 01 and a
  * spin value above zero; a second peek shows boots 02 and a larger spin.
  *
- * Release leaves CPUCS = 0, i.e. the 12 MHz core clock; this image does not
- * change it. The USB core still holds stock v8's enumeration, but nothing
+ * This image does not touch CPUCS, so it runs at the clock the stock firmware
+ * set: 24 MHz on the tester's unit (the 0xA0 release does not clear the clock
+ * bits; FIRMWARE_NOTES.md 10.8). The USB core still holds stock v8's enumeration, but nothing
  * services EP0 setup packets, so host requests other than 0xA0 will time out
  * until the device is unplugged. That is expected for M0.
  */

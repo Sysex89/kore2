@@ -46,7 +46,7 @@ The right-hand column loads a firmware image into the KORE 2's **RAM only** and 
 
 1. Pick an image in the dropdown. It lists the `*.ihx` files in `../fw/build` (build them with `make -C ../fw`, which needs SDCC, or copy a ready `m0.ihx` there, or point `--fw-dir` at another directory). Opening the list rescans the directory.
 2. Click **LOAD**, then **CONFIRM LOAD** within 4 seconds. In one hold of the 8051 it runs the RAM write test (256 bytes at `0x3E00`: pattern, read back, restore, verify), and only if that passed clears all 16 KB, writes the image, reads all 16 KB back and releases. If the write test fails, the stock firmware keeps running.
-3. For **M0** (`fw/m0`), the checks then run by themselves: after 1 s a peek must show `K2M0`, boots 1 and a counter above 0; after another second, boots 2 and a larger counter. The counter's rate is printed too (a rough clock reading: it counts while the 8051 runs at the clock M0 leaves untouched).
+3. For **M0** (`fw/m0`), the checks then run by themselves: after 1 s a peek must show `K2M0`, boots 1 and a counter above 0; after another second, boots 2 and a larger counter. The counter's rate is printed too (a clock reading: M0 inherits the stock clock, and about 93,800 counts/s means 24 MHz, `docs/FIRMWARE_NOTES.md` 10.8).
 4. Unplug the KORE 2 and plug it back in, then press any button. The last check passes when input arrives again, which only the stock firmware can produce. This needs the live view itself to work, so use `--detach` (or no kernel driver).
 
 **PEEK 0x3E00** holds the 8051, reads 16 bytes and releases. It restarts whatever runs, including the stock firmware.

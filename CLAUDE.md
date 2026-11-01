@@ -79,7 +79,7 @@ KORE 2 → USB → patched `snd-usb-caiaq` (adds the `openkore_lcd_packet` sysfs
 
 ## fw (clean-room firmware, plan fw-A)
 
-`fw/` holds the SDCC firmware for the FX2LP (`make -C fw`; Fedora installs the tools as `sdcc-sdcc`). Plan `fw-A`: a stock-compatible clone (same caiaq EP1 protocol) loaded into RAM only with `tools/kore2_load`, so `libkore2` and `kore2view` are the test oracle. Milestones M0..M6 are in `fw/MILESTONES.md`; only M0 (a counting test image) exists and it has not run on a device yet. Nothing there writes U101 or the PSoCs.
+`fw/` holds the SDCC firmware for the FX2LP (`make -C fw`; Fedora installs the tools as `sdcc-sdcc`). Plan `fw-A`: a stock-compatible clone (same caiaq EP1 protocol) loaded into RAM only with `tools/kore2_load`, so `libkore2` and `kore2view` are the test oracle. Milestones M0..M6 are in `fw/MILESTONES.md`; only M0 (a counting test image) exists. It ran on the tester's unit on 2026-11-01 with every check passing and showed the core runs at 24 MHz (`docs/FIRMWARE_NOTES.md` 10.8). Nothing there writes U101 or the PSoCs.
 
 ## Host driver and open questions
 
