@@ -6,6 +6,7 @@
 !/tools/
 !/OPEN_QUESTIONS.md
 !/libkore2/
+!/kore2view/
 
 # Build and release artifacts under tools/
 /tools/kore2_probe
@@ -19,3 +20,4 @@
 /libkore2/*.a
 /libkore2/kore2ctl
 /libkore2/test_proto
+/kore2view/kore2view

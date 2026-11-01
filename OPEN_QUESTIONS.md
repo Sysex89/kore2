@@ -6,24 +6,24 @@ State as of tools 0.5.0 / libkore2 0.1.0. Everything measured so far came from *
 
 | # | Question | Why it matters | How to answer |
 |---|---|---|---|
-| A1 | Is the device fully normal after `dump-held` (LEDs, knobs, LCD, enumeration)? The tool printed "release ok" but the buddy did not say what the device did afterwards. | Stage 4 depends on the same hold and release. | Device: ask. Add a `kore2_info` run after `dump-held`. |
+| A1 | **Partly answered (notes 10.5):** after `dump-held` the unit enumerates and answers EP1 `01` correctly (fw 8). Still unreported: what LEDs, LCD and knobs did right after the release, and whether the kernel driver re-attached. | Stage 4 depends on the same hold and release. | Device: ask the buddy. |
 | A2 | Does a `0xA0` **write** to RAM work (stage 3) and does loading v10 (stage 4) re-enumerate as `bcdDevice 0x000A` and revert on replug? | The only safe way to run test firmware. | Device: new `kore2_a0` stages, buddy agreed to stage 4. Not built. |
-| A3 | Why did plain `0xA0` reads return unstable bus data while the 8051 ran, yet CPUCS read fine? Who answers `0xA0` in v8: firmware or the USB core? | Tells us whether a custom firmware must implement `0xA0` itself. | Offline: look for `0xA0` handling in the v8 EP0 code (`0x330` table, stall path `0x58e`, vendor-request branch). |
+| A3 | **Answered offline (notes 10.7):** v8's code stalls every request `>= 0x0C`, yet `0xA0` worked, so the FX2 core answers `0xA0` in hardware; a custom firmware need not implement it. | Closed. |
 | A4 | Why did CPUCS read back `0x00` right after writing `01`? | Is the readback reliable for confirming a hold? | Offline: FX2 TRM; Device: re-read after hold. |
-| A5 | Do other units also report `bcdDevice 0x0008` (and the same serial format)? | If a unit shows `0x000A`, RAM loading does not work without the EEPROM. | Device: `kore2_probe` on a second unit. |
+| A5 | Do other units also report `bcdDevice 0x0008` (and the same serial format)? Notes 10.7 argue a unit at `0x000A` should still take a RAM load (the core answers `0xA0`), untested. | Device: `kore2_probe` on a second unit; a v10 unit would test the claim. |
 | A6 | EEPROM U101: I2C address (expected `0x50..0x57`), contents, what JP2 does, write-protect pin. | Needed for any permanent firmware and for a recovery path. | Device + bench. **Deferred by decision ("we won't dump yet").** Cmd `0x00` in v8 can read it (no address filter) once approved. |
 | A7 | Is there a boot-mode recovery if a bad image is written to U101 (e.g. strap, JP2)? | Safety prerequisite for goal 2. | Bench. |
-| A8 | Full v8 vs v10 diff: what changed besides `fw_version`, MaxPower (400 vs 210 mA), descriptor offset, and the serial? | Know which behaviours differ between what we can read and what NI loads. | Offline: v8 dump vs `kore2_4712.bin`. |
-| A9 | The interface protocol byte (v8 reads `00`); what does the v10 image say? | Tiny, but a descriptor difference could matter to a driver matching on it. | Offline. |
+| A8 | **Answered offline (notes 10.7):** 94% of v8's code matches v10. v10 adds the touch debounce/tick block, a touch-bit table init, a copy loop and a small EP0 range check; descriptors differ in bcdDevice, MaxPower (HS 400 vs 210 mA, FS 476 vs 80 mA) and the FS descriptor type byte. | Closed. |
+| A9 | **Answered offline (notes 10.7):** identical in v8 and v10 (`ff/ff/00` high speed, `ff/ff/ff` full speed). | Closed. |
 
 ## B. PSoC protocol (the blocker for goal 2, helpful for goal 1)
 
 | # | Question | How to answer |
 |---|---|---|
-| B1 | What lies beyond the 16 / 7 / 9 bytes the firmware reads from `0x23` / `0x24` / `0x27`? Do registers wrap, repeat, or carry a version/ID? | Device: longer `kore2_i2c` reads (up to 32). Read-only. |
+| B1 | **Partly answered (notes 10.5):** `0x23` is a fixed 16-byte block, zeros after (no wrap or ID). `0x24` has eight u16 values at offsets 16..31 (guess: touch-sensor data). `0x27` has a lone `0xd0` at offset 15. **Next:** repeat `read 0x24 32` and `read 0x27 32` several times at rest, then with one knob top touched, to see which values move (also settles C4). Then reads past 32 need a tool change (0.6.0). | Device: `kore2_i2c` reads, read-only. |
 | B2 | Which physical PSoC (U203–U206, U400) answers at which address? | Bench continuity or logic-analyzer capture of SV1 SDA/SCL. |
 | B3 | Write-side register map: the `0x10` register byte, the 10-byte touch/config block to `0x24`, the 4-byte block to `0x27`, the LED chips' `0x20` register byte. What does each byte do? | Offline for the data flow (done); Device for effects, but writes change live chips: do after a plan. |
-| B4 | What do `0x25` / `0x26` return on a read, and are reads of the LED chips harmless? | Device: `kore2_i2c read 0x25 17`. Read-only. |
+| B4 | **Answered (notes 10.5):** 32-byte reads of `0x25` and `0x26` return status 0 and all zeros; reads are harmless and the LED chips look write-only. | Closed. |
 | B5 | Do bare reads have any side effect on the PSoCs (clearing an interrupt flag, advancing a pointer)? | Device: compare repeated reads; check that `02` reports still arrive. |
 | B6 | Can the PSoC firmware be read via ISSP (code protection)? | Bench; not now. |
 
@@ -31,13 +31,13 @@ State as of tools 0.5.0 / libkore2 0.1.0. Everything measured so far came from *
 
 | # | Question | How to answer |
 |---|---|---|
-| C1 | **Knob decode on real data.** Are `H = 268`, `L = -7`, the band `110..150`, and the filter thresholds right? Real bytes saturate at 0 and 255, so `H` and `L` lie outside the raw range. Does one detent or one turn give 400 steps, and what is the sign? | Device: record raw `02` payloads while turning one knob slowly through a full turn, then compare with `knob_model.py` / `libkore2` (`kore2ctl record`, see `libkore2/README.md`; decode offline with `kore2ctl replay`). |
-| C2 | Idle jitter: how large is it across all eight knobs (earlier seen at 1 to 2 counts)? Does the threshold of 9 suit it? | Device: the same recording at rest for a minute. |
-| C3 | Button map: do IO bits 0..15 (names in `FIRMWARE_NOTES.md` 4.3) and softkeys 16..23 match what is pressed? Is bit 7 really a spacer? | Device: press each control, log the IO block. |
-| C4 | Knob touch: which bit of IO byte 3 belongs to which knob? (the debounce table order `1,3,5,7,0,2,4,6` suggests it is not 0..7). Delay and release timing. | Device: touch each knob in turn. |
-| C5 | Scrollwheel: byte 4 as an absolute counter, direction sign (`255 - buf[4]` in Linux vs `-d` in NI's service), counts per detent. | Device: turn it. |
+| C1 | **Mostly answered (notes 10.6).** Pair table confirmed for all 8 knobs; decode and filter work on real data; raw range is 0..254. **Sign settled:** clockwise = positive in libkore2. **Open:** steps per physical turn. The slow clockwise turn gave about 750 steps on six of eight knobs, so one turn may be about 2 decode units, not 1. | Device: ask whether the slow turn was exactly one full rotation; or record one clockwise rotation, counted by marking the knob, on one knob. |
+| C2 | **Answered (notes 10.6):** jitter is 1, rarely 2 counts; threshold 9 gives zero events at rest. | Closed. |
+| C3 | **Mostly answered (notes 10.6).** 21 bits fired; the buddy's order (top, bottom, arrows, then stop/play/rec) confirms Stop/Play/Record = byte 1 bits 7/6/5 and fits the rest. Not seen: byte 1 bit 1 (Down) and byte 0 bits 1 and 7. Bit 1 ("lcd backlight") probably has no physical button; bit 7 is a placeholder. One press bounced (about 20 ms), so the host should debounce. | Device: ask the buddy to press Down alone, and for the order of the six remaining buttons (Control, Sound, View, Menu, Enter, Esc). The device prints **F1/F2**, not View/Menu: the recorded order `2 6 4 0 3 5` fits Control, Sound, F1, F2, Enter, Esc only if F1 = bit 4 and F2 = bit 0 (inferred; `kore2view` shows which widget lights). **kore2view run on the device: the user reports the mapping checks out** (no per-bit record kept; Down, F1/F2 and the speaker button were not itemised). |
+| C4 | **Answered (notes 10.6):** knob 1..8 are IO byte 3 bits 6, 4, 2, 0, 7, 5, 3, 1. Latency not measured. | Closed. libkore2 0.2.0 has the table (`k2_touch_bit`, `k2_touch_knob`). |
+| C5 | **Mostly answered (notes 10.6):** one count per click; right (first direction) decrements the byte; value persists across sessions. **Open:** counts per report at speed, and 9/8 clicks seen vs 10/10 asked. | Device: record a fast spin and a counted run. |
 | C6 | Analog: 3 items in device info, 4 in NI's service. Which jack is which (two footswitch ports, two pedals?), raw range (12-bit?), polarity, reading with nothing plugged in (all zero now). | Device: plug in pedals / footswitches. |
-| C7 | Report rate and triggers: are `02`/`03`/`04` sent only on change (INT lines) or continuously? How fast? What is the per-flag meaning of AUTO_MSG (`io`, `analog`, `erp`) in v8 (we only saw `00 00 00` silence everything)? | Device: log timestamps; try each flag alone. |
+| C7 | **Partly answered (notes 10.6):** `04` about every 1.0 s and `03` about every 1.18 s as heartbeats plus on-change; `02` only on change. Still open: what each AUTO_MSG flag does on v8. | Device: try each flag alone. |
 | C8 | The `01 01 02` / stale-tail behaviour is understood for reports, but do multi-report bursts ever lose data? | Device: stress run, compare against polled reads. |
 | C9 | The knob flag at `+0x2c` and the analog flag `+7`: what sets them in NI's service? | Offline: more disassembly of `NIHardwareService.exe`. |
 

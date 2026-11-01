@@ -61,7 +61,7 @@ static void test_io_events(void)
     for (int i = 0; i < n; i++) {
         if (ev[i].type == K2_EV_BUTTON && ev[i].index == 2 && ev[i].value == 1) btn++;
         if (ev[i].type == K2_EV_BUTTON && ev[i].index == 23 && ev[i].value == 1) btn++;
-        if (ev[i].type == K2_EV_TOUCH && ev[i].index == 1) touch++;
+        if (ev[i].type == K2_EV_TOUCH && ev[i].index == k2_touch_knob[1]) touch++; /* IO byte 3 bit 1 = knob 8 */
         if (ev[i].type == K2_EV_WHEEL && ev[i].value == -3) wheel++;
     }
     CHECK(btn == 2 && touch == 1 && wheel == 1);
@@ -161,12 +161,194 @@ static void test_lcd(void)
     CHECK(!memcmp(c.pkt[1], "\x08\x00\x02\x14\x04", 5)); /* col 68 = 0x44 */
 }
 
+static void test_touch_map(void)
+{
+    int seen[8] = {0};
+    for (int k = 0; k < K2_NUM_KNOBS; k++) {
+        CHECK(k2_touch_bit[k] < 8);
+        CHECK(k2_touch_knob[k2_touch_bit[k]] == k); /* inverse of each other */
+        seen[k2_touch_bit[k]]++;
+    }
+    for (int b = 0; b < 8; b++) CHECK(seen[b] == 1);
+    CHECK(k2_touch_bit[0] == 6 && k2_touch_bit[3] == 0 && k2_touch_bit[7] == 1); /* measured, 10.6 */
+}
+
+static void test_debounce(void)
+{
+    k2_state s;
+    k2_event ev[8];
+    uint8_t r[8] = {K2_CMD_READ_IO, 0, 0, 0, 0, 0, 0, 0};
+    k2_state_init(&s);
+    CHECK(s.debounce_ms == K2_DEBOUNCE_MS);
+    CHECK(k2_state_feed_at(&s, 0, r, 8, ev, 8) == 0); /* baseline */
+    r[1] = 0x01;
+    CHECK(k2_state_feed_at(&s, 100, r, 8, ev, 8) == 1 && ev[0].type == K2_EV_BUTTON && ev[0].value == 1);
+    r[1] = 0x00; /* released: held back */
+    CHECK(k2_state_feed_at(&s, 200, r, 8, ev, 8) == 0);
+    CHECK(k2_state_wait_ms(&s, 205) == 15);
+    CHECK(k2_state_poll(&s, 219, ev, 8) == 0);
+    CHECK(k2_state_poll(&s, 220, ev, 8) == 1 && ev[0].index == 0 && ev[0].value == 0);
+    CHECK(k2_state_wait_ms(&s, 220) == -1);
+    /* chatter: low for 2 ms, then high again, nothing is reported */
+    r[1] = 0x01;
+    CHECK(k2_state_feed_at(&s, 300, r, 8, ev, 8) == 1);
+    r[1] = 0x00;
+    CHECK(k2_state_feed_at(&s, 310, r, 8, ev, 8) == 0);
+    r[1] = 0x01;
+    CHECK(k2_state_feed_at(&s, 312, r, 8, ev, 8) == 0);
+    CHECK(k2_state_wait_ms(&s, 312) == -1 && k2_state_poll(&s, 1000, ev, 8) == 0);
+    /* a late report flushes the due release before it handles the new edge */
+    r[1] = 0x00;
+    CHECK(k2_state_feed_at(&s, 400, r, 8, ev, 8) == 0);
+    r[1] = 0x01;
+    int n = k2_state_feed_at(&s, 900, r, 8, ev, 8);
+    CHECK(n == 2 && ev[0].value == 0 && ev[1].value == 1);
+    /* without a clock, releases are immediate */
+    r[1] = 0x00;
+    CHECK(k2_state_feed(&s, r, 8, ev, 8) == 1 && ev[0].value == 0);
+}
+
+/* ---- replay of real captures (tests/data, from the buddy's unit; see FIRMWARE_NOTES.md 10.6) ---- */
+struct rec { long ms; k2_event e; };
+static struct rec R[4096];
+static int nr;
+
+static void rec_add(long ms, const k2_event *e, int n)
+{
+    for (int i = 0; i < n && nr < 4096; i++) { R[nr].ms = ms; R[nr].e = e[i]; nr++; }
+}
+
+/* Feed a capture the way a driver would: timestamps, plus polls at each release deadline.
+ * debounce < 0 uses the clockless k2_state_feed. Returns 0 on success. */
+static int replay_file(const char *path, long tail_ms, int debounce)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) { printf("FAIL cannot open %s\n", path); fails++; return -1; }
+    k2_state s;
+    k2_event ev[64];
+    char line[1500];
+    long cur = 0;
+    k2_state_init(&s);
+    nr = 0;
+    while (fgets(line, sizeof line, f)) {
+        uint8_t buf[512];
+        size_t n = 0;
+        char *p = line, *end;
+        long ms = strtol(p, &end, 10);
+        if (end == p) continue;
+        for (p = end; n < sizeof buf; n++) {
+            unsigned long v = strtoul(p, &end, 16);
+            if (end == p) break;
+            buf[n] = (uint8_t)v;
+            p = end;
+        }
+        int w;
+        while (debounce >= 0 && (w = k2_state_wait_ms(&s, cur)) >= 0 && cur + w <= ms) {
+            cur += w;
+            rec_add(cur, ev, k2_state_poll(&s, cur, ev, 64));
+        }
+        cur = ms;
+        int ne = debounce >= 0 ? k2_state_feed_at(&s, ms, buf, n, ev, 64) : k2_state_feed(&s, buf, n, ev, 64);
+        rec_add(ms, ev, ne);
+    }
+    fclose(f);
+    int w;
+    while (debounce >= 0 && (w = k2_state_wait_ms(&s, cur)) >= 0 && cur + w <= cur + tail_ms) {
+        cur += w;
+        rec_add(cur, ev, k2_state_poll(&s, cur, ev, 64));
+    }
+    return 0;
+}
+
+static int rec_count(k2_event_type t)
+{
+    int c = 0;
+    for (int i = 0; i < nr; i++) c += R[i].e.type == t;
+    return c;
+}
+
+static void test_capture_idle(void)
+{
+    if (replay_file("tests/data/idle.txt", 100, 0)) return;
+    CHECK(rec_count(K2_EV_KNOB) == 0);   /* 1..2 counts of jitter never gets through the filter */
+    CHECK(rec_count(K2_EV_BUTTON) == 0 && rec_count(K2_EV_TOUCH) == 0 && rec_count(K2_EV_WHEEL) == 0);
+}
+
+static void test_capture_wheel(void)
+{
+    if (replay_file("tests/data/wheel.txt", 100, 0)) return;
+    int plus = 0, minus = 0;
+    for (int i = 0; i < nr; i++)
+        if (R[i].e.type == K2_EV_WHEEL) { if (R[i].e.value == 1) plus++; else if (R[i].e.value == -1) minus++; else plus += 1000; }
+    CHECK(plus == 9 && minus == 8); /* first direction (right) = byte counts down = +1 */
+}
+
+static void test_capture_touch(void)
+{
+    if (replay_file("tests/data/touch.txt", 100, 0)) return;
+    CHECK(rec_count(K2_EV_TOUCH) == 16);
+    int k = 0;
+    for (int i = 0; i < nr; i++) {
+        if (R[i].e.type != K2_EV_TOUCH) continue;
+        CHECK(R[i].e.index == k / 2 && R[i].e.value == (k % 2 == 0)); /* knob 1..8 touched in order */
+        k++;
+    }
+    CHECK(rec_count(K2_EV_BUTTON) == 0 && rec_count(K2_EV_WHEEL) == 0);
+}
+
+static void test_capture_buttons(void)
+{
+    static const int order[21] = {19, 18, 17, 16, 20, 21, 22, 23, 11, 10, 8, 15, 14, 13, 12, 2, 6, 4, 0, 3, 5};
+    if (replay_file("tests/data/buttons.txt", 100, K2_DEBOUNCE_MS)) return;
+    int presses = 0, releases = 0, chatter_rel_ms = 0;
+    for (int i = 0; i < nr; i++) {
+        if (R[i].e.type != K2_EV_BUTTON) continue;
+        if (R[i].e.value == 1) {
+            CHECK(presses < 21 && R[i].e.index == order[presses]);
+            presses++;
+        } else {
+            releases++;
+            if (R[i].e.index == 12) chatter_rel_ms = (int)R[i].ms;
+        }
+    }
+    CHECK(presses == 21 && releases == 21);  /* the chattering press (bit 12) is one press, one release */
+    CHECK(chatter_rel_ms >= 19578 && chatter_rel_ms <= 19578 + K2_DEBOUNCE_MS);
+    /* without debounce the same press shows up three times */
+    if (replay_file("tests/data/buttons.txt", 100, -1)) return;
+    int c = 0;
+    for (int i = 0; i < nr; i++) c += R[i].e.type == K2_EV_BUTTON && R[i].e.index == 12 && R[i].e.value == 1;
+    CHECK(c == 3);
+    CHECK(rec_count(K2_EV_TOUCH) == 0);
+}
+
+static void test_capture_knob(void)
+{
+    if (replay_file("tests/data/knob1_cw.txt", 100, 0)) return;
+    int total = 0, neg = 0, other = 0, big = 0;
+    for (int i = 0; i < nr; i++) {
+        if (R[i].e.type != K2_EV_KNOB) continue;
+        if (R[i].e.index != 0) other++;
+        if (R[i].e.value < 0) neg++;
+        if (abs(R[i].e.value) > 100) big++;
+        total += R[i].e.value;
+    }
+    CHECK(other == 0 && neg == 0 && big == 0);  /* clockwise = positive, no stray knobs, no jumps */
+    CHECK(total > 300 && total < 500);          /* measured 386 steps in this 10 s excerpt */
+}
+
 int main(void)
 {
     test_info();
     test_builders();
     test_led_map();
     test_io_events();
+    test_touch_map();
+    test_debounce();
+    test_capture_idle();
+    test_capture_wheel();
+    test_capture_touch();
+    test_capture_buttons();
+    test_capture_knob();
     test_analog();
     test_knob_decode_parity();
     test_knob_motion();

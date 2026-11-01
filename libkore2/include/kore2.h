@@ -86,8 +86,8 @@ extern const uint8_t k2_knob_pair[K2_NUM_KNOBS][2];
 /* ---- input state and events ---- */
 typedef enum {
     K2_EV_KNOB,    /* index = knob 0..7, value = signed step delta */
-    K2_EV_BUTTON,  /* index = IO bit 0..23 (see k2_button_led), value 0/1 */
-    K2_EV_TOUCH,   /* index = bit 0..7 of IO byte 3, value 0/1 [knob mapping unverified] */
+    K2_EV_BUTTON,  /* index = IO bit 0..23 (see k2_button_led), value 0/1; releases are debounced */
+    K2_EV_TOUCH,   /* index = knob 0..7 (via k2_touch_knob), value 0/1 */
     K2_EV_WHEEL,   /* value = signed delta of the scrollwheel */
     K2_EV_ANALOG,  /* index 0..3 (0,1 footswitch?, 2,3 pedal? [unverified]), value 0..4095 raw */
 } k2_event_type;
@@ -97,6 +97,13 @@ typedef struct {
     int index, value;
 } k2_event;
 
+/* Which bit of IO byte 3 each knob's touch sensor sets, and the inverse.
+ * Measured on one unit (FIRMWARE_NOTES.md 10.6): knob 1..8 -> bits 6 4 2 0 7 5 3 1. */
+extern const uint8_t k2_touch_bit[K2_NUM_KNOBS];
+extern const uint8_t k2_touch_knob[8];
+
+#define K2_DEBOUNCE_MS 20 /* default release debounce for buttons (one press chattered 3x in 260 ms) */
+
 typedef struct {
     k2_knob knob[K2_NUM_KNOBS];
     uint8_t io[7];
@@ -104,12 +111,27 @@ typedef struct {
     uint8_t wheel;
     uint16_t analog[4];
     int have_analog;
+    /* button debounce: press edges are reported at once, a release only after the
+     * bit has stayed low for debounce_ms. Touch bits are not debounced here (the
+     * firmware debounces them). */
+    unsigned debounce_ms;
+    uint32_t btn_reported, rel_pending;
+    long rel_at[24];
 } k2_state;
 
 void k2_state_init(k2_state *s);
 /* Decode one EP1 IN packet (report[0] = command byte). Writes up to max events
- * and returns the number written. Reports of other kinds yield 0. */
+ * and returns the number written. Reports of other kinds yield 0. This variant
+ * has no clock, so button releases are NOT debounced. */
 int k2_state_feed(k2_state *s, const uint8_t *report, size_t n, k2_event *out, int max);
+/* Same, with a millisecond clock (any epoch, must not go backwards): button
+ * releases are held back for s->debounce_ms and cancelled if the button comes
+ * back. Call k2_state_poll when no report arrives so a due release is not
+ * delayed until the next heartbeat; k2_state_wait_ms gives the recv timeout. */
+int k2_state_feed_at(k2_state *s, long now_ms, const uint8_t *report, size_t n, k2_event *out, int max);
+int k2_state_poll(k2_state *s, long now_ms, k2_event *out, int max);
+/* Milliseconds until the next pending release is due (0 if overdue), or -1 if none. */
+int k2_state_wait_ms(const k2_state *s, long now_ms);
 
 /* ---- LEDs (4.3, 5.4). Brightness 0..63; linear (NI's curves not decoded). ---- */
 typedef struct {

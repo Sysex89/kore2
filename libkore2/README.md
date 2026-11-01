@@ -10,7 +10,7 @@ Open-source host driver for the Native Instruments KORE 2 (USB `17cc:4712`) on i
 - `src/kore2_lcd.c`: NI's LCD init and the changed-chunks-only blit.
 - `src/kore2_usb.c`: libusb open/claim/send/receive. The only file that needs libusb.
 - `tools/kore2ctl.c`: tiny CLI: `info`, `events`, `led`, `backlight`.
-- `tests/test_proto.c`: unit tests for the pure layer. They use values measured on the real unit where we have them (device-info reply) and synthetic data elsewhere.
+- `tests/test_proto.c`: unit tests for the pure layer. They use values measured on the real unit where we have them (device-info reply, `tests/data/` captures) and synthetic data elsewhere.
 
 ## Build and test
 
@@ -25,7 +25,13 @@ No firmware upload, no `0xA0`, no raw I2C, no EEPROM access, no PSoC writes othe
 
 ## Known gaps
 
-MIDI in/out (commands `06`/`07`) is not implemented. Analog items are raw 12-bit values with no calibration or switch/pedal logic. LED brightness is linear. The knob decode's direction sign, steps per turn on real hardware, and the touch-bit to knob mapping are open (OPEN_QUESTIONS.md C1, C4).
+MIDI in/out (commands `06`/`07`) is not implemented. Analog items are raw 12-bit values with no calibration or switch/pedal logic. LED brightness is linear. Steps per physical knob turn are open: the slow clockwise turn gave about 750 steps, not the 400 the NI constants suggest (OPEN_QUESTIONS.md C1). Clockwise is positive, and the touch bit to knob mapping and the button debounce come from the first real captures (`../FIRMWARE_NOTES.md` 10.6).
+
+## Input events and debounce
+
+`k2_state_feed_at(state, now_ms, report, n, out, max)` decodes one report. Button presses are reported at once; a release is held back `debounce_ms` (default 20) and dropped if the button comes back, because one real press chattered three times in 260 ms. Call `k2_state_poll` after `k2_state_wait_ms` milliseconds without a report so a due release is not delayed until the next IO heartbeat (about 1 s). `k2_state_feed` (no clock) is the undebounced variant. Touch events carry the knob index (0..7), not the raw bit.
+
+`tests/data/` holds trimmed real captures (idle, wheel, touch, buttons, one knob) that `make test` replays.
 
 ## Recording raw reports (for the knob and button questions)
 

@@ -31,6 +31,7 @@ static int replay(const char *path)
     k2_state s;
     k2_event ev[64];
     char line[1500];
+    long cur = 0;
     k2_state_init(&s);
     while (fgets(line, sizeof line, f)) {
         uint8_t buf[512];
@@ -44,7 +45,15 @@ static int replay(const char *path)
             buf[n] = (uint8_t)v;
             p = end;
         }
-        int ne = k2_state_feed(&s, buf, n, ev, 64);
+        int w, ne;
+        while ((w = k2_state_wait_ms(&s, cur)) >= 0 && cur + w <= ms) { /* releases that fell due between reports */
+            cur += w;
+            ne = k2_state_poll(&s, cur, ev, 64);
+            for (int i = 0; i < ne; i++)
+                printf("%8ld %-6s idx %d value %d\n", cur, evname[ev[i].type], ev[i].index, ev[i].value);
+        }
+        cur = ms;
+        ne = k2_state_feed_at(&s, ms, buf, n, ev, 64);
         for (int i = 0; i < ne; i++)
             printf("%8ld %-6s idx %d value %d\n", ms, evname[ev[i].type], ev[i].index, ev[i].value);
     }
@@ -79,10 +88,12 @@ int main(int argc, char **argv)
         k2_send(d, pkt, k2_cmd_auto_msg(pkt, 0xff, 2, 5));
         uint8_t buf[512];
         for (;;) {
-            int n = k2_recv(d, buf, sizeof buf, 1000);
+            /* wake up in time for a debounced button release even if no report arrives */
+            int w = k2_state_wait_ms(&s, now_ms());
+            int n = k2_recv(d, buf, sizeof buf, w >= 0 && w < 1000 ? (unsigned)w + 1 : 1000);
             if (n < 0) { fprintf(stderr, "recv error %d\n", n); rc = 3; break; }
-            if (n == 0) continue;
-            int ne = k2_state_feed(&s, buf, (size_t)n, ev, 64);
+            int ne = n == 0 ? k2_state_poll(&s, now_ms(), ev, 64)
+                            : k2_state_feed_at(&s, now_ms(), buf, (size_t)n, ev, 64);
             for (int i = 0; i < ne; i++)
                 printf("%-6s idx %d value %d\n", evname[ev[i].type], ev[i].index, ev[i].value);
             fflush(stdout);
