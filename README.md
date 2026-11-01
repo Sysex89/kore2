@@ -17,7 +17,7 @@ Everything known about the device was learned by reading NI's driver installers 
 | Protocol notes (`docs/`) | USB protocol, LED map, LCD and input reports largely understood |
 | `libkore2` | Decodes buttons, knobs, wheel and touch; pedals are passed through raw |
 | `kore2view` | Input mapping confirmed on the real unit; firmware test bench ran M0 on the unit |
-| `fw/` | First test image (M0) runs on the unit; next is M1 (USB enumeration) |
+| `fw/` | First test image (M0) runs on the unit; M1 (USB enumeration) built and tested offline, not yet run on the unit |
 
 **Safety.** The controller boots from a small EEPROM, and its panel runs on five PSoC chips. Nothing in this project writes either of them. Test firmware goes into the USB chip's RAM only, so **unplugging the controller always brings the original firmware back**.
 
@@ -48,10 +48,10 @@ Build, from the top of this folder (always build on the machine you run on):
 
 ```
 make -C kore2view        # the app (also builds libkore2)
-make -C fw               # the test firmware, fw/build/m0.ihx
+make -C fw               # the test firmware, fw/build/m0.ihx and m1.ihx
 ```
 
-If `make -C fw` fails, copy the `m0.ihx` you were sent into `fw/build/` instead.
+If `make -C fw` fails, copy the `.ihx` files you were sent into `fw/build/` instead.
 
 ### Run the viewer
 
@@ -75,6 +75,10 @@ M0 is a tiny program that does nothing but count. It proves that our own code ca
    - anything the controller itself did (lights, display) that looked odd.
 
 If anything shows **FAIL**, or the header turns red: click **SAVE LOG** first, then unplug the controller, wait 5 seconds, plug it back in, and send the same things. Nothing in this test can change the controller permanently.
+
+### Test firmware M1
+
+M1 makes the controller introduce itself to the computer again, this time as our firmware instead of NI's. Same steps as M0, but pick `m1.ihx`. After the load the controller disconnects for about 2 seconds and comes back; the panel stays dark, because M1 does not read knobs or buttons yet. Wait until every line except the last reads **PASS**, then unplug, wait 5 seconds, plug back in, press a button, click **SAVE LOG** and send the file and a screenshot.
 
 ## For developers
 
@@ -100,3 +104,6 @@ python3 -I analysis/knob_model.py
 ```
 
 Start reading at `docs/FIRMWARE_NOTES.md` (sections 3, 4 and 10), then `docs/OPEN_QUESTIONS.md` and `fw/MILESTONES.md`.
+
+
+Made with 🚡 in Berlin and Athens

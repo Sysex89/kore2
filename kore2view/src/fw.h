@@ -18,6 +18,7 @@
 typedef enum {
     FW_TEST_NONE, /* load and verify only */
     FW_TEST_M0,   /* fw/m0: magic, boot counter, spin counter (fw/MILESTONES.md M0) */
+    FW_TEST_M1,   /* fw/m1: renumerates; descriptors compared with stock's (M1) */
 } fw_test;
 
 typedef struct {

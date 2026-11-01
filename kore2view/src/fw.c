@@ -12,6 +12,9 @@
 #define M0_ADDR 0x3E00
 #define PEEK_LEN 16
 #define M0_WAIT_MS 1000
+#define M1_ID "KORE2-FW-A M1 USB enumeration"
+#define M1_DBG_LEN 0x92   /* fw/m1/m1.c: header, 16-entry SETUP trace, stalled mask */
+#define M1_REENUM_MS 10000 /* M1 waits 1.5 s off the bus, then the host enumerates it */
 #define JOURNAL_MAX (4u << 20) /* a whole session is a few KB; this only stops a runaway */
 
 /* ---- catalog ---- */
@@ -41,14 +44,17 @@ int fw_scan(const char *dir, fw_entry *out, int max)
         e->bytes = im.bytes;
         e->lo = im.lo;
         e->hi = im.hi;
-        e->test = k2_image_has(&im, M0_ID) ? FW_TEST_M0 : FW_TEST_NONE;
+        e->test = k2_image_has(&im, M0_ID) ? FW_TEST_M0 : k2_image_has(&im, M1_ID) ? FW_TEST_M1 : FW_TEST_NONE;
     }
     SDL_free(names);
     SDL_qsort(out, (size_t)n, sizeof *out, by_name);
     return n;
 }
 
-const char *fw_test_name(fw_test t) { return t == FW_TEST_M0 ? "M0 counter check" : "load + verify only"; }
+const char *fw_test_name(fw_test t)
+{
+    return t == FW_TEST_M0 ? "M0 counter check" : t == FW_TEST_M1 ? "M1 enumeration check" : "load + verify only";
+}
 
 /* ---- worker ---- */
 
@@ -65,7 +71,7 @@ struct fw_worker {
     /* device memory, guarded by lock */
     int held_known;
     uint8_t held_bus, held_addr; /* the device instance left held; a replug changes these */
-    int m0_running;              /* the last good load was M0, so peeks decode its layout */
+    fw_test running;             /* the test of the image last loaded good, so peeks decode its layout */
     /* replug watch (UI thread via fw_observe_source, worker arms it), guarded by lock */
     int watch, saw_lost, replug_check;
     long base_events;
@@ -205,7 +211,7 @@ static void cb_progress(void *user, const char *stage, unsigned done, unsigned t
 }
 
 /* Opens the device and refuses to touch one that is still held from a failed load. */
-static k2_fx2 *open_dev(fw_worker *w)
+static k2_fx2 *open_dev(fw_worker *w, k2_fx2_info *out)
 {
     const char *err;
     k2_fx2_info info;
@@ -235,10 +241,27 @@ static k2_fx2 *open_dev(fw_worker *w)
         k2_fx2_close(f);
         return NULL;
     }
+    if (out)
+        *out = info;
     return f;
 }
 
 static uint32_t le32(const uint8_t *b) { return (uint32_t)b[0] | (uint32_t)b[1] << 8 | (uint32_t)b[2] << 16 | (uint32_t)b[3] << 24; }
+static unsigned le16(const uint8_t *b) { return (unsigned)b[0] | (unsigned)b[1] << 8; }
+
+/* Logs bytes as hex, 32 per line. */
+static void wlog_hex(fw_worker *w, const char *what, const uint8_t *b, int n)
+{
+    for (int off = 0; off < n; off += 32) {
+        char line[3 * 32 + 1];
+        int k = 0;
+        for (int i = off; i < n && i < off + 32; i++)
+            k += snprintf(line + k, sizeof line - (size_t)k, "%02x ", b[i]);
+        if (k)
+            line[k - 1] = 0;
+        wlog(w, "%s %3d: %s", what, off, line);
+    }
+}
 
 static void store_peek(fw_worker *w, const uint8_t *b)
 {
@@ -261,6 +284,8 @@ static void arm_replug(fw_worker *w, int idx)
     if (idx >= 0)
         set_check(w, idx, CK_RUN, "replug, then press a button");
 }
+
+/* ---- M0 ---- */
 
 enum { C_RAMTEST, C_LOAD, C_MAGIC, C_BOOT1, C_SPIN1, C_BOOT2, C_SPIN2, C_REPLUG_M0 };
 
@@ -304,78 +329,309 @@ static void m0_checks(fw_worker *w, k2_fx2 *f, const k2_fx2_cb *cb)
     uint32_t spin2 = le32(b + 8);
     set_check(w, C_BOOT2, b[4] == 2 && !memcmp(b, "K2M0", 4) ? CK_PASS : CK_FAIL, "boots = %u", b[4]);
     if (spin2 > spin1) {
-        /* Rough: the window includes the USB latency of the hold. Still enough
-         * to tell 12 from 24 or 48 MHz once one rate is known. */
+        /* M0's loop is 256 clocks per count (FIRMWARE_NOTES 10.8), so this is
+         * the core clock to within the hold's USB latency. */
         double rate = (double)(spin2 - spin1) * 1000.0 / (double)(t2 - t1 ? t2 - t1 : 1);
         set_check(w, C_SPIN2, CK_PASS, "+%lu (~%.0f/s)", (unsigned long)(spin2 - spin1), rate);
-        wlog(w, "M0: counter %lu -> %lu in about %lu ms, roughly %.0f counts/s", (unsigned long)spin1,
-             (unsigned long)spin2, (unsigned long)(t2 - t1), rate);
+        wlog(w, "M0: counter %lu -> %lu in about %lu ms, roughly %.0f counts/s (%.1f MHz at 256 clocks per count)",
+             (unsigned long)spin1, (unsigned long)spin2, (unsigned long)(t2 - t1), rate, rate * 256 / 1e6);
     } else
         set_check(w, C_SPIN2, CK_FAIL, "%lu -> %lu", (unsigned long)spin1, (unsigned long)spin2);
 }
 
+/* ---- M1 ---- */
+
+enum { C1_STOCK, C1_RAMTEST, C1_LOAD, C1_REENUM, C1_DEVICE, C1_CONFIG, C1_OTHER, C1_STRINGS, C1_PEEK, C1_REPLUG };
+
+typedef struct {
+    int dev_n, cfg_n, qual_n, other_n, str_n[6];
+    uint8_t dev[64], cfg[255], qual[64], other[255], str[6][255];
+} desc_set;
+
+/* Reads what a host reads at enumeration. Never logs string 5 (the serial):
+ * stock's is the unit's real one. */
+static void read_descs(fw_worker *w, k2_fx2 *f, desc_set *d, const char *who)
+{
+    d->dev_n = k2_fx2_get_descriptor(f, 1, 0, 0, d->dev, sizeof d->dev);
+    d->cfg_n = k2_fx2_get_descriptor(f, 2, 0, 0, d->cfg, sizeof d->cfg);
+    d->qual_n = k2_fx2_get_descriptor(f, 6, 0, 0, d->qual, sizeof d->qual);
+    d->other_n = k2_fx2_get_descriptor(f, 7, 0, 0, d->other, sizeof d->other);
+    for (int i = 0; i < 6; i++)
+        d->str_n[i] = k2_fx2_get_descriptor(f, 3, (uint8_t)i, i ? 0x0409 : 0, d->str[i], sizeof d->str[i]);
+    wlog(w, "%s descriptors: device %d B, config %d B, qualifier %d B, other-speed %d B, strings %d %d %d %d %d %d B", who,
+         d->dev_n, d->cfg_n, d->qual_n, d->other_n, d->str_n[0], d->str_n[1], d->str_n[2], d->str_n[3], d->str_n[4],
+         d->str_n[5]);
+}
+
+/* -1 if a and b are the same length and equal outside skip[], else the first differing offset. */
+static int first_diff(const uint8_t *a, int an, const uint8_t *b, int bn, const int *skip, int nskip)
+{
+    int n = an < bn ? an : bn;
+    for (int i = 0; i < n; i++) {
+        int skipped = 0;
+        for (int k = 0; k < nskip; k++)
+            skipped |= skip[k] == i;
+        if (!skipped && a[i] != b[i])
+            return i;
+    }
+    return an == bn ? -1 : n;
+}
+
+/* The bcdDevice the image will report: from its own device descriptor. */
+static int image_bcd(const k2_image *im)
+{
+    static const uint8_t head[12] = {0x12, 0x01, 0x00, 0x02, 0xff, 0xff, 0xff, 0x40, 0xcc, 0x17, 0x12, 0x47};
+    for (unsigned a = 0; a + 14 <= K2_RAM_SIZE; a++)
+        if (!memcmp(im->data + a, head, sizeof head))
+            return im->data[a + 12] | im->data[a + 13] << 8;
+    return -1;
+}
+
+/* Waits for the device to come back on a new address with the clone's bcdDevice. */
+static k2_fx2 *wait_clone(fw_worker *w, const k2_fx2_info *old, unsigned bcd, k2_fx2_info *now, unsigned *ms)
+{
+    Uint64 t0 = SDL_GetTicks();
+    k2_fx2_info last = {0};
+    int seen = 0;
+    while (!quitting(w) && SDL_GetTicks() - t0 < M1_REENUM_MS) {
+        k2_fx2_info in;
+        k2_fx2 *f = k2_fx2_open(&in, NULL);
+        if (f) {
+            if (in.bcd_device == bcd && (in.bus != old->bus || in.address != old->address)) {
+                *now = in;
+                *ms = (unsigned)(SDL_GetTicks() - t0);
+                return f;
+            }
+            last = in;
+            seen = 1;
+            k2_fx2_close(f);
+        }
+        SDL_Delay(200);
+    }
+    if (seen)
+        wlog(w, "M1: last seen: bcdDevice 0x%04x, bus %u address %u", last.bcd_device, last.bus, last.address);
+    else
+        wlog(w, "M1: the device did not come back at all");
+    return NULL;
+}
+
+static const char *req_name(const uint8_t *s)
+{
+    static const char *const std[] = {"GET_STATUS",        "CLEAR_FEATURE",  "?2",          "SET_FEATURE",
+                                      "?4",                "SET_ADDRESS",    "GET_DESCRIPTOR", "SET_DESCRIPTOR",
+                                      "GET_CONFIGURATION", "SET_CONFIGURATION", "GET_INTERFACE", "SET_INTERFACE",
+                                      "SYNCH_FRAME"};
+    if (s[0] & 0x60)
+        return (s[0] & 0x60) == 0x40 ? "vendor" : "class";
+    return s[1] < 13 ? std[s[1]] : "?";
+}
+
+/* Decodes M1's debug block (fw/m1/m1.c) into the log. */
+static void log_m1_block(fw_worker *w, const uint8_t *d)
+{
+    wlog(w, "M1 layout: boots %u, flags %02x (%s, %s), config %u, alt %u, %u setups, %u stalled, %u bus resets", d[4],
+         d[5], d[5] & 1 ? "high speed" : "full speed", d[5] & 2 ? "configured" : "not configured", d[6], d[7],
+         le16(d + 8), le16(d + 10), d[12]);
+    unsigned n = le16(d + 8) < 16 ? le16(d + 8) : 16, ring = d[13] & 15, mask = le16(d + 0x90);
+    for (unsigned k = 0; k < n; k++) {
+        unsigned slot = (ring + 16 - n + k) & 15;
+        const uint8_t *s = d + 16 + slot * 8;
+        wlog(w, "  setup %02x %02x %02x %02x %02x %02x %02x %02x  %s%s", s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+             req_name(s), mask >> slot & 1 ? "  STALLED" : "");
+    }
+}
+
+static void m1_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, const desc_set *stock)
+{
+    static desc_set clone; /* one job at a time */
+    set_check(w, C1_REENUM, CK_RUN, "waiting for it to come back");
+    wlog(w, "M1: waiting up to %u ms for 17cc:4712 with bcdDevice 0x%04x on a new address", M1_REENUM_MS, bcd);
+    k2_fx2_info now;
+    unsigned ms = 0;
+    k2_fx2 *f = wait_clone(w, before, bcd, &now, &ms);
+    if (!f) {
+        set_check(w, C1_REENUM, CK_FAIL, "not back as %x.%02x", bcd >> 8, bcd & 0xff);
+        skip_from(w, C1_DEVICE);
+        return;
+    }
+    set_check(w, C1_REENUM, CK_PASS, "%x.%02x after %u ms", bcd >> 8, bcd & 0xff, ms);
+    wlog(w, "M1: back after %u ms as bcdDevice 0x%04x, bus %u address %u", ms, now.bcd_device, now.bus, now.address);
+    read_descs(w, f, &clone, "clone");
+    wlog_hex(w, "clone device", clone.dev, clone.dev_n);
+    wlog_hex(w, "clone config", clone.cfg, clone.cfg_n);
+    wlog_hex(w, "clone other-speed", clone.other, clone.other_n);
+
+    /* device: stock apart from bcdDevice */
+    static const int bcd_at[] = {12, 13};
+    int at = clone.dev_n == 18 ? first_diff(stock->dev, stock->dev_n, clone.dev, clone.dev_n, bcd_at, 2) : 0;
+    if (at < 0)
+        set_check(w, C1_DEVICE, CK_PASS, "stock except bcdDevice");
+    else
+        set_check(w, C1_DEVICE, CK_FAIL, clone.dev_n < 0 ? "read failed (%d)" : "differs at byte %d", clone.dev_n < 0 ? clone.dev_n : at);
+
+    /* config and qualifier: identical */
+    int c = first_diff(stock->cfg, stock->cfg_n, clone.cfg, clone.cfg_n, NULL, 0);
+    int q = first_diff(stock->qual, stock->qual_n, clone.qual, clone.qual_n, NULL, 0);
+    if (clone.cfg_n > 0 && c < 0 && clone.qual_n > 0 && q < 0)
+        set_check(w, C1_CONFIG, CK_PASS, "config + qualifier = stock");
+    else
+        set_check(w, C1_CONFIG, CK_FAIL, c >= 0 ? "config differs at byte %d" : "qualifier differs at byte %d", c >= 0 ? c : q);
+
+    /* other-speed: stock's, except the bulk packet size (64 where v8 says 512) */
+    static const int mps_at[] = {22, 23, 29, 30};
+    int o = first_diff(stock->other, stock->other_n, clone.other, clone.other_n, mps_at, 4);
+    int mps_ok = clone.other_n == 32 && le16(clone.other + 22) == 64 && le16(clone.other + 29) == 64;
+    if (o < 0 && mps_ok)
+        set_check(w, C1_OTHER, CK_PASS, "stock except 64 B packets");
+    else
+        set_check(w, C1_OTHER, CK_FAIL, o >= 0 ? "differs at byte %d" : "packet size not 64", o);
+
+    /* strings 0..4 identical; 5 (serial) present, contents not compared in the log */
+    int bad = -1;
+    for (int i = 0; i < 5 && bad < 0; i++)
+        if (clone.str_n[i] <= 0 || first_diff(stock->str[i], stock->str_n[i], clone.str[i], clone.str_n[i], NULL, 0) >= 0)
+            bad = i;
+    int serial_ok = clone.str_n[5] >= 2 && clone.str[5][1] == 3;
+    int serial_same = serial_ok && first_diff(stock->str[5], stock->str_n[5], clone.str[5], clone.str_n[5], NULL, 0) < 0;
+    if (bad >= 0)
+        set_check(w, C1_STRINGS, CK_FAIL, "string %d differs", bad);
+    else if (!serial_ok)
+        set_check(w, C1_STRINGS, CK_FAIL, "serial string missing");
+    else
+        set_check(w, C1_STRINGS, CK_PASS, serial_same ? "1-4 stock, serial stock" : "1-4 stock, serial placeholder");
+
+    /* 0xA0 still answers with the clone running, and the host configured it */
+    nap(w, 500);
+    set_check(w, C1_PEEK, CK_RUN, NULL);
+    uint8_t d[M1_DBG_LEN];
+    cb_ctx cc = {w, -1, -1};
+    k2_fx2_cb cb = {cb_log, NULL, &cc};
+    if (k2_fx2_peek(f, M0_ADDR, d, sizeof d, &cb) != K2_FX2_OK)
+        set_check(w, C1_PEEK, CK_FAIL, "peek failed (see log)");
+    else {
+        store_peek(w, d);
+        if (memcmp(d, "K2M1", 4))
+            set_check(w, C1_PEEK, CK_FAIL, "no K2M1 magic");
+        else {
+            log_m1_block(w, d);
+            if (d[5] & 2)
+                set_check(w, C1_PEEK, CK_PASS, "cfg %u alt %u, %u setups", d[6], d[7], le16(d + 8));
+            else
+                set_check(w, C1_PEEK, CK_FAIL, "NOT configured, %u setups", le16(d + 8));
+        }
+        wlog(w, "M1: the peek restarted M1, so it renumerates once more");
+    }
+    k2_fx2_close(f);
+}
+
+/* ---- load ---- */
+
 static void job_load(fw_worker *w)
 {
-    static k2_image im; /* one job at a time */
+    static k2_image im;     /* one job at a time */
+    static desc_set stock;
     const fw_entry *e = &w->entry;
     static const char *const m0[] = {"RAM write test (256 B)", "Load + 16 KB verify", "Peek 1: magic K2M0",
                                      "Peek 1: boots = 1",      "Peek 1: counter > 0", "Peek 2: boots = 2",
                                      "Peek 2: counter grew",   "Replug: stock is back"};
+    static const char *const m1[] = {"Read stock descriptors", "RAM write test (256 B)", "Load + 16 KB verify",
+                                     "Comes back as the clone", "Device descriptor",     "Config + qualifier",
+                                     "Other-speed config",      "Strings",               "Peek: K2M1, configured",
+                                     "Replug: stock is back"};
     static const char *const plain[] = {"RAM write test (256 B)", "Load + 16 KB verify", "Replug: stock is back"};
-    int is_m0 = e->test == FW_TEST_M0, replug = is_m0 ? C_REPLUG_M0 : 2;
+    int ri = 0, li = 1, replug = 2; /* check indices of the RAM test, the load and the replug */
     char title[sizeof w->st.title];
     snprintf(title, sizeof title, "%s: %s", e->name, fw_test_name(e->test));
-    if (is_m0)
+    if (e->test == FW_TEST_M0) {
         set_checks(w, title, m0, 8);
-    else
+        replug = C_REPLUG_M0;
+    } else if (e->test == FW_TEST_M1) {
+        set_checks(w, title, m1, 10);
+        ri = C1_RAMTEST;
+        li = C1_LOAD;
+        replug = C1_REPLUG;
+    } else
         set_checks(w, title, plain, 3);
 
     wlog(w, "---- load %s", e->name);
     char err[200];
     if (k2_ihex_load(e->path, &im, err, sizeof err)) { /* re-read: the file may have been rebuilt since the scan */
         wlog(w, "%s", err);
-        set_check(w, C_RAMTEST, CK_FAIL, "image did not parse");
+        set_check(w, 0, CK_FAIL, "image did not parse");
         skip_from(w, 1);
         return;
     }
-    k2_fx2 *f = open_dev(w);
+    int bcd = e->test == FW_TEST_M1 ? image_bcd(&im) : -1;
+    if (e->test == FW_TEST_M1 && bcd < 0) {
+        wlog(w, "M1: no KORE 2 device descriptor in the image");
+        set_check(w, 0, CK_FAIL, "image has no descriptor");
+        skip_from(w, 1);
+        return;
+    }
+    k2_fx2_info before;
+    k2_fx2 *f = open_dev(w, &before);
     if (!f) {
-        set_check(w, C_RAMTEST, CK_FAIL, "no device (see log)");
+        set_check(w, 0, CK_FAIL, "no device (see log)");
         skip_from(w, 1);
         return;
     }
-    cb_ctx c = {w, C_RAMTEST, C_LOAD};
+    if (e->test == FW_TEST_M1) {
+        /* The reference must be stock: a clone still running would compare with itself. */
+        set_check(w, C1_STOCK, CK_RUN, NULL);
+        if (before.bcd_device == (unsigned)bcd) {
+            wlog(w, "M1: the device already reports the clone's bcdDevice 0x%04x; replug it so stock runs", bcd);
+            set_check(w, C1_STOCK, CK_FAIL, "clone running: replug first");
+            skip_from(w, 1);
+            k2_fx2_close(f);
+            return;
+        }
+        read_descs(w, f, &stock, "stock");
+        if (stock.dev_n != 18 || stock.cfg_n <= 0) {
+            set_check(w, C1_STOCK, CK_FAIL, "read failed (see log)");
+            skip_from(w, 1);
+            k2_fx2_close(f);
+            return;
+        }
+        set_check(w, C1_STOCK, CK_PASS, "bcdDevice %x.%02x, %d B config", before.bcd_device >> 8,
+                  before.bcd_device & 0xff, stock.cfg_n);
+    }
+    cb_ctx c = {w, ri, li};
     k2_fx2_cb cb = {cb_log, cb_progress, &c};
-    set_check(w, C_RAMTEST, CK_RUN, NULL);
+    set_check(w, ri, CK_RUN, NULL);
     k2_fx2_result r = k2_fx2_load(f, &im, 1, &cb);
     switch (r) {
     case K2_FX2_OK:
-        set_check(w, C_LOAD, CK_PASS, "%u B, 16 KB read back same", im.bytes);
+        set_check(w, li, CK_PASS, "%u B, 16 KB read back same", im.bytes);
         SDL_LockMutex(w->lock);
         w->st.dev = DEV_LOADED;
         SDL_strlcpy(w->st.dev_image, e->name, sizeof w->st.dev_image);
-        w->m0_running = is_m0;
+        w->running = e->test;
         SDL_UnlockMutex(w->lock);
-        if (is_m0)
+        if (e->test == FW_TEST_M0)
             m0_checks(w, f, &cb);
+        else if (e->test == FW_TEST_M1) {
+            k2_fx2_close(f); /* the device is about to drop off the bus */
+            f = NULL;
+            m1_checks(w, &before, (unsigned)bcd, &stock);
+        }
         arm_replug(w, replug);
         break;
     case K2_FX2_NOT_HELD:
-        set_check(w, C_RAMTEST, CK_FAIL, "hold failed; nothing changed");
-        skip_from(w, 1);
+        set_check(w, ri, CK_FAIL, "hold failed; nothing changed");
+        skip_from(w, ri + 1);
         break;
     case K2_FX2_FAILED:
-        set_check(w, C_RAMTEST, CK_FAIL, "pattern failed; RAM restored");
-        skip_from(w, 1);
+        set_check(w, ri, CK_FAIL, "pattern failed; RAM restored");
+        skip_from(w, ri + 1);
         wlog(w, "the stock firmware was released again and keeps running");
         break;
     case K2_FX2_LEFT_HELD:
-        set_check(w, get_check(w, C_RAMTEST) == CK_PASS ? C_LOAD : C_RAMTEST, CK_FAIL, "8051 LEFT IN RESET");
-        skip_from(w, 1);
+        set_check(w, get_check(w, ri) == CK_PASS ? li : ri, CK_FAIL, "8051 LEFT IN RESET");
+        skip_from(w, ri + 1);
         SDL_LockMutex(w->lock);
         w->st.dev = DEV_HELD;
         w->held_known = 1;
-        w->m0_running = 0;
+        w->running = FW_TEST_NONE;
         SDL_UnlockMutex(w->lock);
         arm_replug(w, replug);
         break;
@@ -385,21 +641,25 @@ static void job_load(fw_worker *w)
 
 static void job_peek(fw_worker *w)
 {
-    uint8_t b[PEEK_LEN];
-    wlog(w, "---- peek 0x%04x %d (hold, read, release: restarts the running firmware)", M0_ADDR, PEEK_LEN);
-    k2_fx2 *f = open_dev(w);
+    uint8_t b[M1_DBG_LEN];
+    wlog(w, "---- peek 0x%04x %d (hold, read, release: restarts the running firmware)", M0_ADDR, (int)sizeof b);
+    k2_fx2 *f = open_dev(w, NULL);
     if (!f)
         return;
     cb_ctx c = {w, -1, -1}; /* cb_log reads the worker from here */
     k2_fx2_cb cb = {cb_log, NULL, &c};
-    if (k2_fx2_peek(f, M0_ADDR, b, PEEK_LEN, &cb) == K2_FX2_OK) {
+    if (k2_fx2_peek(f, M0_ADDR, b, sizeof b, &cb) == K2_FX2_OK) {
         store_peek(w, b);
         SDL_LockMutex(w->lock);
-        int m0 = w->m0_running;
+        fw_test running = w->running;
         SDL_UnlockMutex(w->lock);
-        if (m0 || !memcmp(b, "K2M0", 4))
+        if (!memcmp(b, "K2M1", 4))
+            log_m1_block(w, b);
+        else if (running == FW_TEST_M0 || !memcmp(b, "K2M0", 4))
             wlog(w, "M0 layout: magic %s, boots %u, counter %lu", memcmp(b, "K2M0", 4) ? "MISSING" : "K2M0", b[4],
                  (unsigned long)le32(b + 8));
+        if (running == FW_TEST_M1)
+            wlog(w, "M1 restarts after the peek and renumerates");
     }
     k2_fx2_close(f);
 }
@@ -479,7 +739,7 @@ void fw_observe_source(fw_worker *w, int live, long n_events)
             w->watch = 0;
             w->st.dev = DEV_AS_PLUGGED;
             w->held_known = 0;
-            w->m0_running = 0;
+            w->running = FW_TEST_NONE;
             pass = w->replug_check;
         }
     }
