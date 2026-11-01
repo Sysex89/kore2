@@ -1,65 +1,102 @@
 # KORE 2 open drivers and firmware
 
-Open-source work on the **Native Instruments KORE 2** controller (USB `17cc:4712`). NI's drivers are old, closed and Windows/macOS only, so this project rebuilds the stack from the device up:
+The Native Instruments KORE 2 is a well-built USB controller with eight touch-sensitive knobs, a scroll wheel, an LCD and lit buttons. NI abandoned it: its drivers are closed and old, and they exist only for Windows and older macOS. This project gives the hardware a second life with open-source software, from the host driver down to the firmware inside the controller.
 
-1. **Host driver** for the stock firmware: `libkore2` (C, libusb), cross-platform.
-2. **Replacement firmware** for the controller's USB chip (Cypress FX2LP, an 8051), first as a clone of the stock protocol, later class-compliant USB-MIDI.
-3. **New functionality** on that firmware, once 2 works.
+## About the project
 
-Everything about the device was learned by reading NI's driver installers and by probing one unit. Every claim in the notes carries a confidence label: measured, read from a disassembly, or inferred.
+The work goes in three steps, each building on the last:
 
-## Status
+1. **A host driver** for the controller as it ships: `libkore2` (C, libusb), cross-platform.
+2. **A replacement firmware** for the controller's USB chip (a Cypress FX2LP, an 8051 core). The first goal is a clone of the stock protocol; later, a class-compliant USB-MIDI device that needs no driver at all.
+3. **New features** on that firmware.
+
+Everything known about the device was learned by reading NI's driver installers and by testing one real unit. The notes label every claim as measured, read from a disassembly, or inferred.
 
 | Part | State |
 |---|---|
-| Protocol notes | Most of the USB protocol, LED map, LCD and input reports are documented in `docs/FIRMWARE_NOTES.md` |
-| `libkore2` | Decodes buttons, knobs, wheel and touch, and passes pedal/footswitch values through raw; tested offline against recorded captures |
-| `kore2view` | Run on the real device; the input mapping checks out. Also the firmware bench: loads an image into RAM and runs its checks (not yet run on a device) |
-| `fw/` | Milestone M0 (a test image loaded into RAM) is built but has not run on a device yet |
+| Protocol notes (`docs/`) | USB protocol, LED map, LCD and input reports largely understood |
+| `libkore2` | Decodes buttons, knobs, wheel and touch; pedals are passed through raw |
+| `kore2view` | Input mapping confirmed on the real unit; firmware test bench built, not yet run on the unit |
+| `fw/` | First test image (M0) built, not yet run on the unit |
 
-There is **one test unit**, owned by a collaborator. The project owner has no device, so every hardware test is shipped as a tarball with exact steps (`tools/README.txt`), run remotely, and the output sent back. Results go into `docs/OPEN_QUESTIONS.md`.
+**Safety.** The controller boots from a small EEPROM, and its panel runs on five PSoC chips. Nothing in this project writes either of them. Test firmware goes into the USB chip's RAM only, so **unplugging the controller always brings the original firmware back**.
 
-## Directory map
+The project owner has no unit. One person, the **tester**, runs every hardware test and sends the output back. The next section is for them.
+
+## For the tester
+
+### One-time setup
+
+Install the build tools (Debian 13 "trixie" or newer, or Fedora; older Debian lacks SDL3, see `kore2view/README.md`):
 
 ```
-README.md          you are here
-docs/
-  FIRMWARE_NOTES.md   what is known about the stock firmware, protocol and NI's host software
-  OPEN_QUESTIONS.md   every open question, grouped, with how to answer it
-  hardware.md         board inventory from the teardown photos
-libkore2/          host driver library, plus kore2ctl (command-line tool: info, events, LEDs, LCD, record, replay)
-kore2view/         SDL3 app: draws the panel and lights the control you press; firmware bench (load + checks)
-fw/                replacement firmware for the FX2LP (SDCC); MILESTONES.md is the plan
-tools/             probe kit for the test unit: descriptor dump, device info, RAM read, I2C read, RAM loader
+# Debian
+sudo apt install build-essential pkg-config libusb-1.0-0-dev libsdl3-dev sdcc
+# Fedora
+sudo dnf install gcc make pkgconf-pkg-config libusb1-devel SDL3-devel sdcc
+```
+
+Allow your user to open the controller without sudo, then unplug it and plug it back in:
+
+```
+echo 'SUBSYSTEM=="usb", ATTR{idVendor}=="17cc", ATTR{idProduct}=="4712", MODE="0660", TAG+="uaccess"' \
+  | sudo tee /etc/udev/rules.d/70-kore2.rules
+sudo udevadm control --reload-rules
+```
+
+Build, from the top of this folder (always build on the machine you run on):
+
+```
+make -C kore2view        # the app (also builds libkore2)
+make -C fw               # the test firmware, fw/build/m0.ihx
+```
+
+If `make -C fw` fails, copy the `m0.ihx` you were sent into `fw/build/` instead.
+
+### Run the viewer
+
+```
+kore2view/kore2view --detach
+```
+
+The header should turn green and say the device is connected. Press buttons, turn knobs, touch knob tops: the matching control lights up on screen. `--detach` borrows the controller from the Linux sound driver while the app runs and gives it back on exit.
+
+### Test firmware M0
+
+M0 is a tiny program that does nothing but count. It proves that our own code can run on the controller. While it runs, the controller ignores the knobs and buttons; that is expected.
+
+1. Start the viewer as above. In the **FIRMWARE** column on the right, pick `m0.ihx` in the dropdown.
+2. Click **LOAD**, then **CONFIRM LOAD** within 4 seconds. Do not unplug while the progress bar runs.
+3. Wait until the progress bar is gone and the checklist stops changing (around 10 seconds). Every line should read **PASS** except the last, which waits for step 4.
+4. Unplug the controller, wait 5 seconds, plug it back in, then press any button. The last line turns to **PASS** and the panel reacts normally again.
+5. Close the app and send back:
+   - everything the terminal printed (the lines starting with `fw:`),
+   - a screenshot of the window,
+   - anything the controller itself did (lights, display) that looked odd.
+
+If anything shows **FAIL**, or the header turns red: unplug the controller, wait 5 seconds, plug it back in, and send the same things. Nothing in this test can change the controller permanently.
+
+## For developers
+
+```
+README.md          this file
+docs/              FIRMWARE_NOTES.md (all findings), OPEN_QUESTIONS.md (what is unknown, how to find out), hardware.md
+libkore2/          host driver library and kore2ctl (info, events, LEDs, LCD, record, replay)
+kore2view/         SDL3 panel view and firmware test bench
+fw/                replacement firmware (SDCC); MILESTONES.md is the plan
+tools/             command-line probe kit for the test unit, shipped as a tarball (README.txt has the steps)
 analysis/          reverse-engineering scripts (firmware extraction, radare2 labels, knob model)
-captures/          recorded input sessions from the test unit, replayable without a device
+captures/          recorded sessions from the test unit, replayable without a device
 ```
 
-Local only, not in git: `reference/` (third-party inputs: the OpenKoreBridge project, NI's installers, teardown and product photos), `work/` (binaries extracted from those installers, untrusted, never run), `dist/` (tarballs built by the `package.sh` scripts).
+Not in git: `reference/` (third-party material: OpenKoreBridge, NI's installers, photos), `work/` (binaries extracted from the installers: untrusted, never run), `dist/` (tarballs from the `package.sh` scripts).
 
-## Quick start (no device needed)
+No device needed for these:
 
 ```
-make -C libkore2 test                                  # protocol and decoder tests
-make -C kore2view && kore2view/kore2view --replay captures/buttons.txt
-make -C fw                                             # needs SDCC
-python3 -I analysis/knob_model.py                      # knob decode model self-test
+make -C libkore2 test
+kore2view/kore2view --replay captures/buttons.txt
+python3 -I analysis/knob_model.py
 ```
 
-Dependencies: `gcc make pkg-config`, libusb-1.0 dev headers, SDL3 >= 3.2 dev headers for `kore2view`, and SDCC for `fw/`. Per-distro package names are in each directory's README.
-
-With a device, `kore2view/kore2view` (no arguments) shows live input. See `kore2view/README.md` for the udev rule that avoids running it as root.
-
-## Safety rules
-
-The KORE 2 boots its firmware from a small I2C EEPROM on the main board, and the panel uses five PSoC microcontrollers. Overwriting either could brick the unit, and there is no verified recovery path yet. So:
-
-- **Custom firmware is loaded into RAM only.** Unplugging the device restores the stock firmware.
-- **Nothing reprograms the EEPROM or the PSoCs' flash** until a verified backup and a recovery path exist (`docs/OPEN_QUESTIONS.md` A6/A7). Routine commands such as LED updates do reach the PSoCs over I2C, as NI's own driver does on every plug-in.
-- The tools that write chip memory or hold the 8051 in reset (`kore2_a0 dump-held`, `kore2_load`) refuse to run without an explicit `--yes-...` flag; kore2view's LOAD button needs a second click to confirm. Normal protocol commands (LEDs, LCD, config) need no flag.
-
-## Where to start reading
-
-- Protocol and firmware: `docs/FIRMWARE_NOTES.md`, sections 3 (how firmware reaches the device), 4 (the stock firmware) and 10 (the device test plan and its measured results).
-- What to do next: `docs/OPEN_QUESTIONS.md` and `fw/MILESTONES.md`.
-- The hardware: `docs/hardware.md`.
+Start reading at `docs/FIRMWARE_NOTES.md` (sections 3, 4 and 10), then `docs/OPEN_QUESTIONS.md` and `fw/MILESTONES.md`.

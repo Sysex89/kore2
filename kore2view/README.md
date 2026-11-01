@@ -10,7 +10,7 @@ Status: developed against recorded captures (`captures/*.txt`, headless). The us
 
 ```
 # Fedora
-sudo dnf install gcc make sdl3-devel libusb1-devel
+sudo dnf install gcc make SDL3-devel libusb1-devel
 # Debian
 sudo apt install gcc make pkg-config libsdl3-dev libusb-1.0-0-dev     # SDL3 >= 3.2
 
