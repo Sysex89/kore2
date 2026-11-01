@@ -1,8 +1,10 @@
 #include "fw.h"
 #include "kore2_fx2.h"
 #include <SDL3/SDL.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* fw/m0/m0.c keeps its results here (XDATA, little endian). */
@@ -10,6 +12,7 @@
 #define M0_ADDR 0x3E00
 #define PEEK_LEN 16
 #define M0_WAIT_MS 1000
+#define JOURNAL_MAX (4u << 20) /* a whole session is a few KB; this only stops a runaway */
 
 /* ---- catalog ---- */
 
@@ -66,7 +69,44 @@ struct fw_worker {
     /* replug watch (UI thread via fw_observe_source, worker arms it), guarded by lock */
     int watch, saw_lost, replug_check;
     long base_events;
+    /* every log line since start, timestamped, for fw_save_log; guarded by lock.
+     * st.log keeps only the newest FW_LOG lines for the panel. */
+    char *journal;
+    size_t jlen, jcap;
+    int jfull;
+    Uint64 t0;
 };
+
+/* Appends one line to the journal. Lock held. */
+static void journal_add(fw_worker *w, const char *line)
+{
+    if (w->jfull)
+        return;
+    Uint64 ms = SDL_GetTicks() - w->t0;
+    char head[32];
+    int hn = snprintf(head, sizeof head, "%6lu.%03lu  ", (unsigned long)(ms / 1000), (unsigned long)(ms % 1000));
+    size_t ln = strlen(line), need = (size_t)hn + ln + 1;
+    if (w->jlen + need > JOURNAL_MAX) {
+        w->jfull = 1;
+        return;
+    }
+    if (w->jlen + need > w->jcap) {
+        size_t cap = w->jcap ? w->jcap * 2 : 16384;
+        while (cap < w->jlen + need)
+            cap *= 2;
+        char *nb = realloc(w->journal, cap);
+        if (!nb) {
+            w->jfull = 1;
+            return;
+        }
+        w->journal = nb;
+        w->jcap = cap;
+    }
+    memcpy(w->journal + w->jlen, head, (size_t)hn);
+    memcpy(w->journal + w->jlen + hn, line, ln);
+    w->journal[w->jlen + need - 1] = '\n';
+    w->jlen += need;
+}
 
 static void wlog(fw_worker *w, const char *fmt, ...)
 {
@@ -83,6 +123,7 @@ static void wlog(fw_worker *w, const char *fmt, ...)
         w->st.log_n--;
     }
     SDL_strlcpy(w->st.log[w->st.log_n++], b, FW_LOGW);
+    journal_add(w, b);
     SDL_UnlockMutex(w->lock);
 }
 
@@ -384,6 +425,7 @@ fw_worker *fw_create(void)
         return NULL;
     w->lock = SDL_CreateMutex();
     w->st.dev = DEV_AS_PLUGGED;
+    w->t0 = SDL_GetTicks();
     return w;
 }
 
@@ -456,5 +498,52 @@ void fw_destroy(fw_worker *w)
     if (w->th)
         SDL_WaitThread(w->th, NULL);
     SDL_DestroyMutex(w->lock);
+    free(w->journal);
     SDL_free(w);
+}
+
+int fw_save_log(fw_worker *w, const char *path, char *err, size_t errlen)
+{
+    FILE *fp = fopen(path, "w");
+    if (!fp) {
+        snprintf(err, errlen, "%s: %s", path, strerror(errno));
+        return -1;
+    }
+    SDL_Time now;
+    SDL_DateTime dt;
+    char when[40] = "unknown";
+    if (SDL_GetCurrentTime(&now) && SDL_TimeToDateTime(now, &dt, true))
+        snprintf(when, sizeof when, "%04d-%02d-%02d %02d:%02d:%02d", dt.year, dt.month, dt.day, dt.hour, dt.minute,
+                 dt.second);
+
+    SDL_LockMutex(w->lock); /* the worker may still be running; this is a consistent snapshot */
+    const fw_status *s = &w->st;
+    fprintf(fp, "kore2view firmware bench log, saved %s (local time)\n\n", when);
+    static const char *const dev[] = {"firmware from EEPROM", "image in RAM", "8051 HELD (replug needed)"};
+    fprintf(fp, "device: %s%s%s%s\n", dev[s->dev], s->dev == DEV_LOADED ? " (" : "",
+            s->dev == DEV_LOADED ? s->dev_image : "", s->dev == DEV_LOADED ? ")" : "");
+    if (s->busy)
+        fprintf(fp, "a job was still running: %s\n", s->stage[0] ? s->stage : "working");
+    if (s->n_check) {
+        static const char *const tag[] = {"[    ]", "[ .. ]", "[PASS]", "[FAIL]", "[skip]"};
+        fprintf(fp, "\nchecks: %s\n", s->title);
+        for (int i = 0; i < s->n_check; i++)
+            fprintf(fp, "  %s %-24s %s\n", tag[s->check[i].st], s->check[i].name, s->check[i].note);
+    } else
+        fprintf(fp, "\nchecks: none run yet\n");
+    fprintf(fp, "\nlog (seconds since the app started):\n");
+    if (w->jlen)
+        fwrite(w->journal, 1, w->jlen, fp);
+    if (w->jfull)
+        fprintf(fp, "(log stopped here: it reached its size limit)\n");
+    SDL_UnlockMutex(w->lock);
+
+    int bad = ferror(fp);
+    if (fclose(fp))
+        bad = 1;
+    if (bad) {
+        snprintf(err, errlen, "%s: write failed", path);
+        return -1;
+    }
+    return 0;
 }

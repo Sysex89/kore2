@@ -69,12 +69,12 @@ M0 is a tiny program that does nothing but count. It proves that our own code ca
 2. Click **LOAD**, then **CONFIRM LOAD** within 4 seconds. Do not unplug while the progress bar runs.
 3. Wait until the progress bar is gone and the checklist stops changing (around 10 seconds). Every line should read **PASS** except the last, which waits for step 4.
 4. Unplug the controller, wait 5 seconds, plug it back in, then press any button. The last line turns to **PASS** and the panel reacts normally again.
-5. Close the app and send back:
-   - everything the terminal printed (the lines starting with `fw:`),
+5. Click **SAVE LOG** at the bottom of the column. It writes a file named like `kore2view-log-20261101-143923.txt` into the `kore2view/` folder. Send back:
+   - that file,
    - a screenshot of the window,
    - anything the controller itself did (lights, display) that looked odd.
 
-If anything shows **FAIL**, or the header turns red: unplug the controller, wait 5 seconds, plug it back in, and send the same things. Nothing in this test can change the controller permanently.
+If anything shows **FAIL**, or the header turns red: click **SAVE LOG** first, then unplug the controller, wait 5 seconds, plug it back in, and send the same things. Nothing in this test can change the controller permanently.
 
 ## For developers
 

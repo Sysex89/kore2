@@ -51,7 +51,7 @@ The right-hand column loads a firmware image into the KORE 2's **RAM only** and 
 
 **PEEK 0x3E00** holds the 8051, reads 16 bytes and releases. It restarts whatever runs, including the stock firmware.
 
-Every log line is also printed to the terminal with a `fw:` prefix; send that output back after a test run.
+The column shows only the newest log lines. **SAVE LOG** writes the whole session to `kore2view-log-<date>-<time>.txt` next to the app (or the current directory if that is not writable): the device state, the checklist as it stands, and every log line since the app started, with the time of each. That file is what to send back after a test run. Every log line is also printed to the terminal with a `fw:` prefix.
 
 What it writes: FX2 RAM below `0x4000` and CPUCS = 0/1, through the `0xA0` request, nothing else. Never the EEPROM, never the PSoCs. The code is `libkore2/src/kore2_fx2.c`, the same file `tools/kore2_load` uses. If RAM cannot be verified, the 8051 is left held and the header turns red: unplug and replug. Until the device has been replugged, LOAD and PEEK refuse to touch it (a replug changes its USB address, which is how this is detected). Apart from this column, kore2view only reads (and sends the AUTO_MSG enable at connect).
 

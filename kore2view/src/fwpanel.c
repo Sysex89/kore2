@@ -19,11 +19,43 @@ typedef struct {
 static const box DROP = {PX + 8, PY + 40, PW - 16, 20};
 static const box LOAD = {PX + 8, PY + 88, 140, 24};
 static const box PEEK = {PX + 156, PY + 88, 140, 24};
+static const box SAVE = {PX + 8, PY + PH - 30, 140, 22};
+#define SAVED_MS 8000
 #define ITEM_H 18.0f
 
 static int inside(box b, float x, float y) { return x >= b.x && x < b.x + b.w && y >= b.y && y < b.y + b.h; }
 
 static box item_box(int i) { return (box){DROP.x, DROP.y + DROP.h + 2 + (float)i * ITEM_H, DROP.w, ITEM_H}; }
+
+/* Writes the session log next to the app (kore2view/), or to the current
+ * directory if that is not writable, and keeps the outcome for the panel. */
+static void save_log(fwpanel *p, fw_worker *w)
+{
+    char name[64] = "kore2view-log.txt", path[700], err[200];
+    SDL_Time now;
+    SDL_DateTime dt;
+    if (SDL_GetCurrentTime(&now) && SDL_TimeToDateTime(now, &dt, true))
+        snprintf(name, sizeof name, "kore2view-log-%04d%02d%02d-%02d%02d%02d.txt", dt.year, dt.month, dt.day, dt.hour,
+                 dt.minute, dt.second);
+    const char *base = SDL_GetBasePath(); /* ends in a separator */
+    snprintf(path, sizeof path, "%s%s", base ? base : "", name);
+    int r = fw_save_log(w, path, err, sizeof err);
+    if (r && base) {
+        printf("fw: %s; trying the current directory\n", err);
+        SDL_strlcpy(path, name, sizeof path);
+        r = fw_save_log(w, path, err, sizeof err);
+    }
+    if (r) {
+        printf("fw: SAVE LOG failed: %s\n", err);
+        snprintf(p->saved, sizeof p->saved, "save failed: %s", err);
+    } else {
+        printf("fw: log saved to %s\n", path);
+        SDL_strlcpy(p->saved, name, sizeof p->saved); /* "saved" goes beside the button */
+    }
+    fflush(stdout);
+    p->saved_err = r != 0;
+    p->saved_until = SDL_GetTicks() + SAVED_MS;
+}
 
 static void rescan(fwpanel *p)
 {
@@ -87,6 +119,11 @@ int fwpanel_event(fwpanel *p, fw_worker *w, const SDL_Event *e)
     if (inside(PEEK, x, y)) {
         if (!s.busy)
             fw_start_peek(w);
+        return 1;
+    }
+    if (inside(SAVE, x, y)) {
+        if (s.log_n) /* works while a job runs too: it saves what is there so far */
+            save_log(p, w);
         return 1;
     }
     p->confirm_until = 0; /* clicking anywhere else disarms LOAD */
@@ -274,9 +311,9 @@ void fwpanel_draw(SDL_Renderer *r, const fwpanel *p, const fw_status *s)
         draw_text(r, PX + 8, y + 12, C_DIM, "none yet");
 
     /* log, newest at the bottom, wrapped */
-    float top = y + 52, bottom = PY + PH - 8;
+    float top = y + 52, bottom = SAVE.y - 18;
     draw_fill(r, PX + 8, top - 4, PW - 16, 1, C_EDGE);
-    draw_text(r, PX + 8, top, C_OFF_TXT, "LOG (also printed to the terminal)");
+    draw_text(r, PX + 8, top, C_OFF_TXT, "LOG (SAVE LOG keeps all of it)");
     top += 14;
     int cap = (int)((bottom - top) / 10.0f);
     char lines[64][COLS + 1];
@@ -293,6 +330,16 @@ void fwpanel_draw(SDL_Renderer *r, const fwpanel *p, const fw_status *s)
     }
     for (int i = 0; i < nl; i++) /* lines[] runs newest first */
         draw_text(r, PX + 8, top + (float)(nl - 1 - i) * 10.0f, lc[i], lines[i]);
+
+    /* save */
+    draw_fill(r, PX + 8, SAVE.y - 16, PW - 16, 1, C_EDGE);
+    if (now < p->saved_until) {
+        tail(t, sizeof t, p->saved, COLS);
+        draw_text(r, PX + 8, SAVE.y - 12, p->saved_err ? C_RED : C_LIT, t);
+    }
+    button(r, SAVE, "SAVE LOG", s->log_n > 0, inside(SAVE, p->mx, p->my), C_LIT);
+    if (now < p->saved_until && !p->saved_err)
+        draw_text(r, SAVE.x + SAVE.w + 10, SAVE.y + 8, C_LIT, "saved");
 
     /* the open dropdown list goes on top of everything else in the column */
     if (p->open) {

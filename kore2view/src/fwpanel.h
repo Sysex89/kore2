@@ -1,7 +1,9 @@
 /*
  * The firmware column on the right of the window: a dropdown of RAM images,
  * LOAD (two clicks: the second within 4 s confirms) and PEEK buttons, the
- * running image's checklist, the last peek and the loader's log.
+ * running image's checklist, the last peek, the loader's log and SAVE LOG,
+ * which writes the whole session to kore2view-log-<date>-<time>.txt next to
+ * the app.
  */
 #ifndef FWPANEL_H
 #define FWPANEL_H
@@ -17,6 +19,9 @@ typedef struct {
     int open;              /* dropdown list showing */
     Uint64 confirm_until;  /* LOAD armed until this tick */
     float mx, my;          /* mouse, canvas coordinates */
+    char saved[240];       /* result of the last SAVE LOG */
+    int saved_err;
+    Uint64 saved_until;    /* shown until this tick */
 } fwpanel;
 
 void fwpanel_init(fwpanel *p, const char *dir, int enabled);

@@ -10,6 +10,7 @@
 #ifndef FW_H
 #define FW_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #define FW_MAX 32
@@ -76,5 +77,9 @@ void fw_get(fw_worker *w, fw_status *out);
 /* Called once a frame with the live input source's state; this is how the
  * "replug restores stock" check sees the device come back. */
 void fw_observe_source(fw_worker *w, int live, long n_events);
+/* Writes the device state, the current checklist and every log line since the
+ * app started (the panel shows only the newest) to path. 0 on success,
+ * otherwise -1 with the reason in err. */
+int fw_save_log(fw_worker *w, const char *path, char *err, size_t errlen);
 
 #endif
