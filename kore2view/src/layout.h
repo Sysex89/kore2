@@ -9,7 +9,7 @@
 #define LAYOUT_H
 
 /* Logical canvas; SDL scales it to the window (letterboxed). */
-#define CANVAS_W 1280
+#define CANVAS_W 1600 /* 1280 for the panel and log, then the firmware column */
 #define CANVAS_H 780
 
 typedef enum {

@@ -7,6 +7,7 @@
  *   1. Pure protocol (kore2_proto.c, kore2_knob.c, kore2_lcd.c): builds command
  *      packets and decodes reports. No USB, no I/O, unit-tested without a device.
  *   2. USB transport (kore2_usb.c): libusb open/claim/send/receive.
+ *   3. Firmware RAM loading (kore2_ihex.c, kore2_fx2.c): see kore2_fx2.h.
  *
  * STATUS: written from the reverse-engineering notes only. Nothing here has
  * been run against a real device yet. Items marked [unverified] are inferred

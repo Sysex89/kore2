@@ -2,6 +2,8 @@
 
 An SDL3 desktop app that draws the KORE 2 front and rear plate and lights up the control you operate, so the IO-bit → button mapping in `libkore2` can be checked by eye. Press a physical button: the widget that lights is the one our mapping says it is. If it's the wrong widget, the mapping (or the layout) is wrong.
 
+It is also the bench for the replacement firmware: a column on the right loads a RAM image into the device and runs that image's checks (see "Firmware bench" below).
+
 Status: developed against recorded captures (`captures/*.txt`, headless). The user has since run it on the live device and reports the mapping checks out; no per-bit log was kept.
 
 ## Build
@@ -26,6 +28,7 @@ Text uses SDL3's built-in debug font (`SDL_RenderDebugText`), so there is no SDL
 ./kore2view --detach              # live, detaching snd-usb-caiaq first (Linux)
 ./kore2view --replay ../captures/buttons.txt [--speed 4]   # no device needed
 ./kore2view --ids                 # show raw IO bit / knob / analog ids on every widget (key I toggles)
+./kore2view --fw-dir DIR          # where the firmware dropdown looks for *.ihx (default ../fw/build)
 ```
 
 Keys: `Esc`/`Q` quit, `R` clear the "seen" ticks, `I` toggle raw ids.
@@ -36,6 +39,21 @@ Live mode needs USB permission. If the header says "not found or no permission",
 # /etc/udev/rules.d/70-kore2.rules
 SUBSYSTEM=="usb", ATTR{idVendor}=="17cc", ATTR{idProduct}=="4712", MODE="0660", TAG+="uaccess"
 ```
+
+## Firmware bench (live mode)
+
+The right-hand column loads a firmware image into the KORE 2's **RAM only** and checks it. A replug always brings the stock firmware back from the EEPROM.
+
+1. Pick an image in the dropdown. It lists the `*.ihx` files in `../fw/build` (build them with `make -C ../fw`, which needs SDCC, or copy a ready `m0.ihx` there, or point `--fw-dir` at another directory). Opening the list rescans the directory.
+2. Click **LOAD**, then **CONFIRM LOAD** within 4 seconds. In one hold of the 8051 it runs the RAM write test (256 bytes at `0x3E00`: pattern, read back, restore, verify), and only if that passed clears all 16 KB, writes the image, reads all 16 KB back and releases. If the write test fails, the stock firmware keeps running.
+3. For **M0** (`fw/m0`), the checks then run by themselves: after 1 s a peek must show `K2M0`, boots 1 and a counter above 0; after another second, boots 2 and a larger counter. The counter's rate is printed too (a rough clock reading: it counts while the 8051 runs at the clock M0 leaves untouched).
+4. Unplug the KORE 2 and plug it back in, then press any button. The last check passes when input arrives again, which only the stock firmware can produce. This needs the live view itself to work, so use `--detach` (or no kernel driver).
+
+**PEEK 0x3E00** holds the 8051, reads 16 bytes and releases. It restarts whatever runs, including the stock firmware.
+
+Every log line is also printed to the terminal with a `fw:` prefix; send that output back after a test run.
+
+What it writes: FX2 RAM below `0x4000` and CPUCS = 0/1, through the `0xA0` request, nothing else. Never the EEPROM, never the PSoCs. The code is `libkore2/src/kore2_fx2.c`, the same file `tools/kore2_load` uses. If RAM cannot be verified, the 8051 is left held and the header turns red: unplug and replug. Until the device has been replugged, LOAD and PEEK refuse to touch it (a replug changes its USB address, which is how this is detected). Apart from this column, kore2view only reads (and sends the AUTO_MSG enable at connect).
 
 ## What the screen means
 
@@ -59,6 +77,6 @@ Other approximations: the rear plate shows the jacks only in their order (the ph
 
 ## Layout of the code
 
-`source.c` runs one thread (live USB or file replay) and fills a queue; `ui.c` turns events into state and log lines; `layout.c` is the widget table; `draw.c` renders; `main.c` is the SDL loop. Replay drives libkore2's debounce with a file-time clock, so releases behave as they did live.
+`source.c` runs one thread (live USB or file replay) and fills a queue; `ui.c` turns events into state and log lines; `layout.c` is the widget table; `draw.c` renders; `main.c` is the SDL loop. `fw.c` lists the images and runs load/peek jobs and their checks on a worker thread; `fwpanel.c` draws the firmware column and handles its clicks. Replay drives libkore2's debounce with a file-time clock, so releases behave as they did live.
 
 `--screenshot OUT.bmp [--after SECONDS]` saves one frame and exits; with `SDL_VIDEO_DRIVER=offscreen` it runs without a window, which is how the replay checks above were done.

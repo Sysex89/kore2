@@ -13,7 +13,7 @@ Plan: a clean-room, stock-compatible firmware for the KORE 2's FX2LP, loaded int
 
 ## M0: loader and a program that only counts (built, not run)
 
-- `tools/kore2_load` (hold, clear, write, read back, release) and `m0/m0.c`.
+- `tools/kore2_load` (hold, clear, write, read back, release) and `m0/m0.c`. The same steps and checks run from `kore2view`'s firmware column (both use `libkore2/src/kore2_fx2.c`).
 - **Done when** the buddy's run (`tools/README.txt` item 6) shows: `ramtest` OK and restored, `load` verified, `peek 0x3e00 16` shows `K2M0`, boots 1, counter above 0, a second `peek` shows boots 2 and a larger counter, and a replug restores `bcdDevice 0x0008`.
 - **Answers:** A2 (does a RAM write and load work on v8). Everything below depends on it.
 - **If it fails:** stop and look at where. A refused write points at the `0xA0` path, a hang at the hold or release. Do not start M1.

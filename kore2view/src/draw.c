@@ -4,16 +4,6 @@
 #include <stdio.h>
 #include <string.h>
 
-typedef struct {
-    Uint8 r, g, b;
-} rgb;
-
-static const rgb C_BG = {16, 18, 22}, C_PLATE = {32, 36, 44}, C_EDGE = {58, 64, 76};
-static const rgb C_OFF = {58, 62, 72}, C_OFF_TXT = {175, 180, 190}, C_DIM = {110, 116, 128};
-static const rgb C_LIT = {60, 255, 120}, C_LIT_TXT = {8, 20, 12}, C_SEEN = {70, 160, 100};
-static const rgb C_TOUCH = {0, 200, 255}, C_TURN = {255, 190, 40}, C_RED = {255, 90, 90};
-static const rgb C_KNOB = {78, 82, 94};
-
 static void color(SDL_Renderer *r, rgb c) { SDL_SetRenderDrawColor(r, c.r, c.g, c.b, 255); }
 
 static void fill_rect(SDL_Renderer *r, float x, float y, float w, float h, rgb c)
@@ -53,6 +43,9 @@ static void text(SDL_Renderer *r, float x, float y, rgb c, const char *s)
     color(r, c);
     SDL_RenderDebugText(r, x, y, s);
 }
+
+void draw_fill(SDL_Renderer *r, float x, float y, float w, float h, rgb c) { fill_rect(r, x, y, w, h, c); }
+void draw_text(SDL_Renderer *r, float x, float y, rgb c, const char *s) { text(r, x, y, c, s); }
 
 static void text_c(SDL_Renderer *r, float cx, float y, rgb c, const char *s)
 {
@@ -188,6 +181,8 @@ static void draw_header(SDL_Renderer *r, const ui_state *u, const view_opts *o)
 {
     char b[200];
     rgb sc = o->state == SRC_LIVE ? C_LIT : (o->state == SRC_ERROR ? C_RED : C_TURN);
+    if (o->header_warn)
+        sc = o->header_warn == 2 ? C_RED : C_TURN;
     snprintf(b, sizeof b, "KORE 2 VIEW  [%s]  %s", o->mode, o->detail);
     text(r, 20, 12, sc, b);
     snprintf(b, sizeof b, "seen: buttons %d/%d   touch %d/8   knobs %d/8   wheel %s   |   events %ld   unmapped %ld",
@@ -227,5 +222,5 @@ void draw_frame(SDL_Renderer *r, const ui_state *u, const view_opts *o)
         }
     }
     draw_log(r, u);
-    text(r, 20, CANVAS_H - 20, C_DIM, "Esc/Q quit   R reset 'seen' ticks   I toggle raw ids   green = down, cyan ring = touched, amber = turning, dot = seen");
+    text(r, 20, CANVAS_H - 20, C_DIM, "Esc/Q quit   R reset 'seen' ticks   I toggle raw ids   green = down, cyan ring = touched, amber = turning, dot = seen   |   firmware: click LOAD twice");
 }

@@ -1,0 +1,281 @@
+/* FX2LP RAM access over the 0xA0 vendor request. See kore2_fx2.h for the rules. */
+#include "kore2_fx2.h"
+#include <libusb-1.0/libusb.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHUNK 16
+#define TIMEOUT_MS 1000
+#define CPUCS 0xE600
+#define VID 0x17cc /* same as K2_VID in kore2.h; not included so the probe kit needs only this pair */
+#define PID 0x4712
+
+struct k2_fx2 {
+    libusb_context *ctx;
+    libusb_device_handle *h;
+};
+
+static void say(const k2_fx2_cb *cb, const char *fmt, ...)
+{
+    if (!cb || !cb->log)
+        return;
+    char b[200];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    cb->log(cb->user, b);
+}
+
+static void prog(const k2_fx2_cb *cb, const char *stage, unsigned done, unsigned total)
+{
+    if (cb && cb->progress)
+        cb->progress(cb->user, stage, done, total);
+}
+
+k2_fx2 *k2_fx2_open(k2_fx2_info *info, const char **err)
+{
+    k2_fx2 *f = calloc(1, sizeof *f);
+    if (!f) {
+        if (err) *err = "out of memory";
+        return NULL;
+    }
+    if (libusb_init(&f->ctx) < 0) {
+        if (err) *err = "libusb_init failed";
+        free(f);
+        return NULL;
+    }
+    f->h = libusb_open_device_with_vid_pid(f->ctx, VID, PID);
+    if (!f->h) {
+        if (err) *err = "cannot open 17cc:4712 (not present, or no permission: try sudo or the udev rule)";
+        libusb_exit(f->ctx);
+        free(f);
+        return NULL;
+    }
+    if (info) {
+        struct libusb_device_descriptor d;
+        libusb_device *dev = libusb_get_device(f->h);
+        libusb_get_device_descriptor(dev, &d);
+        info->bcd_device = d.bcdDevice;
+        info->bus = libusb_get_bus_number(dev);
+        info->address = libusb_get_device_address(dev);
+    }
+    if (err) *err = NULL;
+    return f;
+}
+
+void k2_fx2_close(k2_fx2 *f)
+{
+    if (!f)
+        return;
+    libusb_close(f->h);
+    libusb_exit(f->ctx);
+    free(f);
+}
+
+/* ---- the only two ways this file talks to the device ---- */
+
+static int ram_read(k2_fx2 *f, unsigned addr, uint8_t *buf, unsigned len, const k2_fx2_cb *cb, const char *stage)
+{
+    unsigned got = 0;
+    while (got < len) {
+        unsigned n = len - got < CHUNK ? len - got : CHUNK;
+        if (addr + got + n > K2_RAM_SIZE)
+            return -1;
+        int rc = libusb_control_transfer(f->h, 0xC0, 0xA0, (uint16_t)(addr + got), 0, buf + got, (uint16_t)n,
+                                         TIMEOUT_MS);
+        if (rc != (int)n)
+            return -1;
+        got += n;
+        if (stage && (got % 1024 == 0 || got == len))
+            prog(cb, stage, got, len);
+    }
+    return 0;
+}
+
+static int ram_write(k2_fx2 *f, unsigned addr, const uint8_t *buf, unsigned len)
+{
+    unsigned put = 0;
+    while (put < len) {
+        unsigned n = len - put < CHUNK ? len - put : CHUNK;
+        uint8_t tmp[CHUNK];
+        if (addr + put + n > K2_RAM_SIZE)
+            return -1;
+        memcpy(tmp, buf + put, n);
+        int rc = libusb_control_transfer(f->h, 0x40, 0xA0, (uint16_t)(addr + put), 0, tmp, (uint16_t)n, TIMEOUT_MS);
+        if (rc != (int)n)
+            return -1;
+        put += n;
+    }
+    return 0;
+}
+
+/* CPUCS = 1 (hold in reset) or 0 (run). No other value can be sent. */
+static int cpucs_set(k2_fx2 *f, int hold)
+{
+    uint8_t v = hold ? 1 : 0;
+    return libusb_control_transfer(f->h, 0x40, 0xA0, CPUCS, 0, &v, 1, TIMEOUT_MS) == 1 ? 0 : -1;
+}
+
+static int cpucs_get(k2_fx2 *f, uint8_t *v)
+{
+    return libusb_control_transfer(f->h, 0xC0, 0xA0, CPUCS, 0, v, 1, TIMEOUT_MS) == 1 ? 0 : -1;
+}
+
+/* ---- hold and release ---- */
+
+static int hold(k2_fx2 *f, const k2_fx2_cb *cb)
+{
+    uint8_t c = 0xff;
+    if (cpucs_get(f, &c))
+        say(cb, "CPUCS read failed; continuing is pointless");
+    else
+        say(cb, "CPUCS before: 0x%02x", c);
+    if (c == 0xff || cpucs_set(f, 1)) {
+        say(cb, "hold failed; nothing was changed");
+        return -1;
+    }
+    say(cb, "8051 held in reset");
+    return 0;
+}
+
+static void release(k2_fx2 *f, const k2_fx2_cb *cb)
+{
+    if (cpucs_set(f, 0))
+        say(cb, "!! release failed: unplug the device to restore it");
+    else
+        say(cb, "released (CPUCS=0): the 8051 restarts from 0x0000");
+}
+
+static k2_fx2_result left_held(const k2_fx2_cb *cb)
+{
+    say(cb, "!! 8051 LEFT IN RESET: RAM is not in a known-good state. Unplug the device and plug it in again; "
+            "the stock firmware reloads from U101.");
+    return K2_FX2_LEFT_HELD;
+}
+
+/* ---- operations ---- */
+
+k2_fx2_result k2_fx2_peek(k2_fx2 *f, unsigned addr, uint8_t *buf, unsigned len, const k2_fx2_cb *cb)
+{
+    if (!len || addr + len > K2_RAM_SIZE) {
+        say(cb, "range must lie inside 0x0000..0x3FFF");
+        return K2_FX2_NOT_HELD;
+    }
+    if (hold(f, cb))
+        return K2_FX2_NOT_HELD;
+    int rc = ram_read(f, addr, buf, len, NULL, NULL);
+    release(f, cb);
+    if (rc) {
+        say(cb, "read failed");
+        return K2_FX2_FAILED;
+    }
+    return K2_FX2_OK;
+}
+
+/* The ramtest body, with the 8051 already held. Returns 1 if RAM is back to
+ * its original contents (verified), 0 if not; *pattern_ok as in the header. */
+static int ramtest_held(k2_fx2 *f, unsigned addr, int *pattern_ok, int *read_failed, const k2_fx2_cb *cb)
+{
+    uint8_t orig[K2_RAMTEST_LEN], pat[K2_RAMTEST_LEN], back[K2_RAMTEST_LEN];
+    for (unsigned i = 0; i < K2_RAMTEST_LEN; i++)
+        pat[i] = (uint8_t)(i * 7 + 0x5a);
+    *pattern_ok = 0;
+    *read_failed = 0;
+    if (ram_read(f, addr, orig, K2_RAMTEST_LEN, NULL, NULL)) {
+        say(cb, "could not read the original %u bytes at 0x%04x; nothing written", K2_RAMTEST_LEN, addr);
+        *read_failed = 1;
+        return 1; /* only reads happened, RAM is untouched */
+    }
+    prog(cb, "RAM write test", 0, 1);
+    int wrote = !ram_write(f, addr, pat, K2_RAMTEST_LEN);
+    *pattern_ok = wrote && !ram_read(f, addr, back, K2_RAMTEST_LEN, NULL, NULL) && !memcmp(back, pat, K2_RAMTEST_LEN);
+    say(cb, "pattern write + readback of %u bytes at 0x%04x: %s", K2_RAMTEST_LEN, addr, *pattern_ok ? "OK" : "FAILED");
+    int restored = !ram_write(f, addr, orig, K2_RAMTEST_LEN) && !ram_read(f, addr, back, K2_RAMTEST_LEN, NULL, NULL) &&
+                   !memcmp(back, orig, K2_RAMTEST_LEN);
+    say(cb, "original bytes restored and verified: %s", restored ? "yes" : "NO");
+    prog(cb, "RAM write test", 1, 1);
+    return restored;
+}
+
+k2_fx2_result k2_fx2_ramtest(k2_fx2 *f, unsigned addr, int *pattern_ok, const k2_fx2_cb *cb)
+{
+    int ok = 0, read_failed = 0;
+    if (pattern_ok) *pattern_ok = 0;
+    if (addr + K2_RAMTEST_LEN > K2_RAM_SIZE) {
+        say(cb, "test range must lie inside 0x0000..0x3FFF");
+        return K2_FX2_NOT_HELD;
+    }
+    if (hold(f, cb))
+        return K2_FX2_NOT_HELD;
+    if (!ramtest_held(f, addr, &ok, &read_failed, cb))
+        return left_held(cb);
+    release(f, cb);
+    if (pattern_ok) *pattern_ok = ok;
+    return ok ? K2_FX2_OK : K2_FX2_FAILED;
+}
+
+k2_fx2_result k2_fx2_load(k2_fx2 *f, const k2_image *im, int ramtest_first, const k2_fx2_cb *cb)
+{
+    static uint8_t zero[K2_RAM_SIZE], back[K2_RAM_SIZE];
+    say(cb, "image: %u bytes in 0x%04x..0x%04x", im->bytes, im->lo, im->hi - 1);
+    if (im->lo != 0)
+        say(cb, "warning: image starts at 0x%04x, not 0x0000; the 8051 resets to 0x0000", im->lo);
+    if (hold(f, cb))
+        return K2_FX2_NOT_HELD;
+    if (ramtest_first) {
+        int ok = 0, read_failed = 0;
+        if (!ramtest_held(f, K2_RAMTEST_ADDR, &ok, &read_failed, cb))
+            return left_held(cb);
+        if (!ok) {
+            /* RAM is as it was, so the stock firmware can simply run on. */
+            say(cb, read_failed ? "RAM read failed: not loading" : "RAM write test failed: not loading");
+            release(f, cb);
+            return read_failed ? K2_FX2_NOT_HELD : K2_FX2_FAILED;
+        }
+    }
+    /* Clear all of RAM first so the new firmware does not see v8's leftovers. */
+    prog(cb, "clearing RAM", 0, K2_RAM_SIZE);
+    for (unsigned a = 0; a < K2_RAM_SIZE; a += 1024) {
+        if (ram_write(f, a, zero + a, 1024)) {
+            say(cb, "clearing RAM failed");
+            return left_held(cb);
+        }
+        prog(cb, "clearing RAM", a + 1024, K2_RAM_SIZE);
+    }
+    unsigned i = 0;
+    int ok = 1;
+    prog(cb, "writing image", 0, im->hi);
+    while (i < K2_RAM_SIZE && ok) {
+        if (!im->set[i]) {
+            i++;
+            continue;
+        }
+        unsigned j = i;
+        while (j < K2_RAM_SIZE && im->set[j] && j - i < CHUNK * 16)
+            j++;
+        ok = !ram_write(f, i, im->data + i, j - i);
+        i = j;
+        prog(cb, "writing image", i < im->hi ? i : im->hi, im->hi);
+    }
+    if (!ok) {
+        say(cb, "writing the image failed");
+        return left_held(cb);
+    }
+    if (ram_read(f, 0, back, K2_RAM_SIZE, cb, "verifying")) {
+        say(cb, "reading RAM back failed");
+        return left_held(cb);
+    }
+    for (unsigned a = 0; a < K2_RAM_SIZE; a++) {
+        uint8_t want = im->set[a] ? im->data[a] : 0;
+        if (back[a] != want) {
+            say(cb, "verify FAILED at 0x%04x: wrote %02x, read %02x", a, want, back[a]);
+            return left_held(cb);
+        }
+    }
+    say(cb, "RAM cleared, image written, all %u bytes read back identical", K2_RAM_SIZE);
+    release(f, cb);
+    return K2_FX2_OK;
+}

@@ -8,8 +8,10 @@ Open-source host driver for the Native Instruments KORE 2 (USB `17cc:4712`) on i
 - `src/kore2_proto.c`: EP1 command builders, device-info parse, LED tables, report decoding into events.
 - `src/kore2_knob.c`: endless-knob decode, plausibility filter, unwrap and quantise (port of `../analysis/knob_model.py`).
 - `src/kore2_lcd.c`: NI's LCD init and the changed-chunks-only blit.
-- `src/kore2_usb.c`: libusb open/claim/send/receive. The only file that needs libusb.
+- `src/kore2_usb.c`: libusb open/claim/send/receive.
+- `include/kore2_fx2.h`, `src/kore2_ihex.c`, `src/kore2_fx2.c`: load a firmware image into the FX2's RAM over `0xA0` (Intel HEX parse, hold, ramtest, clear, write, verify, release). Shared by `tools/kore2_load` and `kore2view`. Writes RAM and CPUCS only, never the EEPROM or the PSoCs. `kore2_usb.c` and `kore2_fx2.c` are the only files that need libusb.
 - `tools/kore2ctl.c`: tiny CLI: `info`, `events`, `led`, `backlight`.
+- `tests/test_ihex.c`: Intel HEX parser tests (good file, every rejection, and the real `../fw/build/m0.ihx` if built).
 - `tests/test_proto.c`: unit tests for the pure layer. They use values measured on the real unit where we have them (device-info reply, `tests/data/` captures) and synthetic data elsewhere.
 
 ## Build and test

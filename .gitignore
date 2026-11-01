@@ -25,5 +25,6 @@ __pycache__/
 /libkore2/*.a
 /libkore2/kore2ctl
 /libkore2/test_proto
+/libkore2/test_ihex
 /kore2view/kore2view
 /fw/build/

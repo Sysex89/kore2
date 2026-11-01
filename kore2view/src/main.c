@@ -4,9 +4,16 @@
  *
  *   kore2view [--detach]                    live device (17cc:4712)
  *   kore2view --replay FILE [--speed X]     a `kore2ctl record` file, no device needed
+ *   --fw-dir DIR                            where the LOAD dropdown looks for *.ihx
+ *                                           (default: fw/build next to this checkout)
  *   --screenshot OUT.bmp [--after SECONDS]  save one frame and exit (for testing)
+ *
+ * The firmware column (live mode) can write the device's RAM through 0xA0, and
+ * only after LOAD is clicked twice; see fw.h. Everything else only reads.
  */
 #include "draw.h"
+#include "fw.h"
+#include "fwpanel.h"
 #include "layout.h"
 #include "source.h"
 #include "ui.h"
@@ -22,13 +29,37 @@ static void usage(const char *a0)
             "       %s --replay FILE [--speed X] [--ids]\n"
             "       add --screenshot OUT.bmp [--after SECONDS] to save one frame and exit\n"
             "  --detach  detach snd-usb-caiaq while the device is open (live mode)\n"
-            "  --ids     start with raw bit/knob/analog ids shown under each widget\n",
+            "  --ids     start with raw bit/knob/analog ids shown under each widget\n"
+            "  --fw-dir DIR  firmware images for the LOAD dropdown (default fw/build)\n",
             a0, a0);
+}
+
+static int is_dir(const char *p)
+{
+    SDL_PathInfo i;
+    return SDL_GetPathInfo(p, &i) && i.type == SDL_PATHTYPE_DIRECTORY;
+}
+
+/* fw/build relative to the executable (kore2view/kore2view in the checkout),
+ * then to the working directory. Falls back to the first for display. */
+static void default_fw_dir(char *out, size_t cap)
+{
+    const char *base = SDL_GetBasePath();
+    char c[3][600];
+    snprintf(c[0], sizeof c[0], "%s../fw/build", base ? base : "./");
+    snprintf(c[1], sizeof c[1], "fw/build");
+    snprintf(c[2], sizeof c[2], "../fw/build");
+    for (int i = 0; i < 3; i++)
+        if (is_dir(c[i])) {
+            SDL_strlcpy(out, c[i], cap);
+            return;
+        }
+    SDL_strlcpy(out, c[0], cap);
 }
 
 int main(int argc, char **argv)
 {
-    const char *replay = NULL, *shot = NULL;
+    const char *replay = NULL, *shot = NULL, *fw_dir = NULL;
     double speed = 1.0, after = 3.0;
     int detach = 0;
     view_opts opts = {0};
@@ -39,6 +70,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--speed") && i + 1 < argc) speed = atof(argv[++i]);
         else if (!strcmp(argv[i], "--screenshot") && i + 1 < argc) shot = argv[++i];
         else if (!strcmp(argv[i], "--after") && i + 1 < argc) after = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--fw-dir") && i + 1 < argc) fw_dir = argv[++i];
         else { usage(argv[0]); return 1; }
     }
     if (speed <= 0) { usage(argv[0]); return 1; }
@@ -49,7 +81,7 @@ int main(int argc, char **argv)
     }
     SDL_Window *win = NULL;
     SDL_Renderer *ren = NULL;
-    if (!SDL_CreateWindowAndRenderer("KORE 2 view", 1280, 780, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY, &win, &ren)) {
+    if (!SDL_CreateWindowAndRenderer("KORE 2 view", CANVAS_W, CANVAS_H, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY, &win, &ren)) {
         fprintf(stderr, "window: %s\n", SDL_GetError());
         SDL_Quit();
         return 2;
@@ -68,6 +100,16 @@ int main(int argc, char **argv)
     }
     opts.mode = replay ? "REPLAY" : "LIVE";
 
+    char dir[600];
+    if (fw_dir)
+        SDL_strlcpy(dir, fw_dir, sizeof dir);
+    else
+        default_fw_dir(dir, sizeof dir);
+    fw_worker *fw = fw_create();
+    static fwpanel fwp;
+    static fw_status fws;
+    fwpanel_init(&fwp, dir, !replay && fw);
+
     int rc = 0, running = 1;
     Uint64 start = SDL_GetTicks(), last = start;
     while (running) {
@@ -75,6 +117,11 @@ int main(int argc, char **argv)
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_QUIT)
                 running = 0;
+            else if (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN) {
+                SDL_ConvertEventToRenderCoordinates(ren, &e); /* window pixels -> letterboxed canvas */
+                if (fw)
+                    fwpanel_event(&fwp, fw, &e);
+            }
             else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
                 if (e.key.key == SDLK_ESCAPE || e.key.key == SDLK_Q) running = 0;
                 else if (e.key.key == SDLK_R) ui_reset_seen(&ui);
@@ -91,10 +138,24 @@ int main(int argc, char **argv)
         ui_tick(&ui, (float)(now - last));
         last = now;
 
-        char detail[128];
+        char detail[160];
         opts.state = source_status(src, detail, sizeof detail);
         opts.detail = detail;
+        opts.header_warn = 0;
+        if (fw) {
+            fw_observe_source(fw, opts.state == SRC_LIVE, ui.n_events);
+            fw_get(fw, &fws);
+            /* the source still says "connected" while our image runs: say what is really going on */
+            if (fws.dev == DEV_LOADED) {
+                snprintf(detail, sizeof detail, "%s runs from RAM: no input expected; replug for stock", fws.dev_image);
+                opts.header_warn = 1;
+            } else if (fws.dev == DEV_HELD) {
+                snprintf(detail, sizeof detail, "8051 held after a failed load: unplug and replug the KORE 2");
+                opts.header_warn = 2;
+            }
+        }
         draw_frame(ren, &ui, &opts);
+        fwpanel_draw(ren, &fwp, &fws);
 
         if (shot && (double)(now - start) / 1000.0 >= after) {
             SDL_Surface *s = SDL_RenderReadPixels(ren, NULL);
@@ -111,6 +172,7 @@ int main(int argc, char **argv)
         if (!vsync)
             SDL_Delay(16);
     }
+    fw_destroy(fw); /* waits for a load in progress: never leave one half done */
     source_stop(src);
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);

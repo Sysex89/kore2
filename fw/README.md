@@ -16,7 +16,9 @@ Detail, acceptance tests, risks and open decisions for each milestone: [`MILESTO
 | M5 | LCD on Port D / PC0..PC4, cmd `08` | not started |
 | M6 | MIDI UART, cmds `06`/`07` | not started |
 
-## M0 run order (on the unit; see `tools/README.txt` step 6)
+## M0 run order (on the unit)
+
+Easiest: `kore2view --detach`, pick `m0.ihx`, LOAD twice, wait for the checks, replug, press a button (`kore2view/README.md`, "Firmware bench"). Or by hand with the CLI (`tools/README.txt` step 6):
 
 `kore2_load peek` -> `kore2_load ramtest --yes-write-ram` -> `kore2_load load build/m0.ihx --yes-load-ram` -> `kore2_load peek 0x3e00 16` (expect `K2M0`, boots 1, counter above 0) -> replug.
 

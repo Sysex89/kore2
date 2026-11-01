@@ -1,3 +1,5 @@
+0.7.0  kore2_load: device code moved to libkore2 (kore2_fx2.c, kore2_ihex.c, shipped in the tarball) and shared
+       with kore2view's firmware column. Same commands, messages and exit codes.
 0.6.0  kore2_load: RAM-only firmware loader (check, peek, ramtest --yes-write-ram, load --yes-load-ram) for fw/. Releases only when RAM verified, else leaves the 8051 held.
 0.5.0  kore2_i2c: read-only raw-I2C view of the panel PSoCs (0x23..0x27) via EP1 cmd 0: scan, read, snapshot.
 0.4.0  kore2_a0: add dump-held --yes-hold-reset (CPUCS hold, two RAM passes, always release). Plain reads proved non-deterministic while the 8051 runs.
