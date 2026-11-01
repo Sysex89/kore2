@@ -1,15 +1,19 @@
 # fw: clean-room firmware for the KORE 2 (FX2LP, 8051)
 
-Plan `fw-A`: a stock-compatible clone (same caiaq EP1 protocol, so `libkore2` and `kore2view` work unchanged and act as the test oracle), loaded into **RAM only** with `tools/kore2_load`. A replug restores the stock firmware from U101. Nothing here writes the EEPROM or the PSoCs.
+Plan `fw-A`: a stock-compatible clone (same caiaq EP1 protocol, so `libkore2` and `kore2view` work unchanged and act as the test oracle), loaded into **RAM only** from kore2view's firmware column or with `tools/kore2_load`. A replug restores the stock firmware from U101. Nothing here writes the EEPROM or the PSoCs.
 
 Build: `make -C fw` (needs SDCC: `sudo dnf install sdcc` / `sudo apt install sdcc`; Fedora installs the tools as `sdcc-sdcc` and the Makefile finds either name). Images land in `fw/build/*.ihx`.
+
+Tests without a device: `make -C fw test` (the USB code under gcc against a mock register file) and `make -C fw sim` (the real M1 image in SDCC's 8051 simulator, `s51`).
+
+Layout: `common/` is shared by the images from M1 on (registers, USB/EP0, descriptors, delays); `m0/`, `m1/` are the images; `tests/` the host and simulator tests.
 
 Detail, acceptance tests, risks and open decisions for each milestone: [`MILESTONES.md`](MILESTONES.md).
 
 | Milestone | Content | Status |
 |---|---|---|
 | M0 | Loader (`kore2_load`) and a test image that only counts in RAM (`m0/m0.c`) | passed on the tester's unit (2026-11-01) |
-| M1 | USB: descriptors copied from v8/v10, RENUM, EP0 | not started |
+| M1 | USB enumeration: renumerates with stock's descriptors, answers EP0 (`m1/m1.c`, `common/`) | built and tested offline, not yet run on a device |
 | M2 | EP1 core: dispatcher, cmds `01` and `0b` | not started |
 | M3 | Inputs: I2C master, read `0x24`/`0x23`/`0x27`, reports `04`/`02`/`03`, touch debounce | not started |
 | M4 | Outputs: LEDs `0c`, config `0f`, startup animation (first PSoC writes) | not started |
@@ -23,3 +27,7 @@ Easiest: `kore2view --detach`, pick `m0.ihx`, LOAD twice, wait for the checks, r
 `kore2_load peek` -> `kore2_load ramtest --yes-write-ram` -> `kore2_load load build/m0.ihx --yes-load-ram` -> `kore2_load peek 0x3e00 16` (expect `K2M0`, boots 1, counter above 0) -> replug.
 
 M0 touches no port and no peripheral. SDCC's startup code contains a write to SFR `0xA0` (IOC on the FX2), but only inside init loops whose length is the constant 0, so it is never executed; this was checked in the listing, not on hardware. M0 does not touch CPUCS, so it runs at the clock stock left: 24 MHz on the tester's unit (measured from the count rate, `docs/FIRMWARE_NOTES.md` 10.8). Later milestones set the clock themselves.
+
+## M1 run order (on the unit)
+
+`kore2view --detach`, pick `m1.ihx`, LOAD twice. The KORE 2 drops off the bus for about 1.5 s and comes back as `bcdDevice a0.01` with the panel dark (no EP1 yet); the bench compares its descriptors with the stock ones it read before the load, peeks the debug block, then asks for a replug. By hand: `kore2_load load build/m1.ihx --yes-load-ram`, then `lsusb -v -d 17cc:4712` (expect `bcdDevice a0.01`, the serial placeholder, everything else as stock), `kore2_load peek 0x3e00 146`, replug.

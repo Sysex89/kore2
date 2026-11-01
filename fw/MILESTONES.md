@@ -19,15 +19,20 @@ Plan: a clean-room, stock-compatible firmware for the KORE 2's FX2LP, loaded int
 - **If it fails:** stop and look at where. A refused write points at the `0xA0` path, a hang at the hold or release. Do not start M1.
 - **Result [measured, notes 10.8]:** every check passed from `kore2view` (counter about 93,800/s, which puts the core at 24 MHz, inherited from v8). The saved log ends before the replug, so the last criterion rests on the tester's word until a log shows it.
 
-## M1: USB enumeration
+## M1: USB enumeration (built and tested offline, not yet run on the device)
 
-- **Scope.** RENUM with a DISCON pulse. EP0 setup handling for GET_DESCRIPTOR (types 1, 2, 3, 6, 7), SET/GET_CONFIGURATION, SET/GET_INTERFACE, GET_STATUS, CLEAR/SET_FEATURE. Stall other requests `>= 0x0C`. USB-reset and high-speed interrupts selecting the HS or FS config. No EP1 service yet.
-- **Descriptors** [read, 4.1; v8 measured]: `17cc:4712`, class `ff/ff/ff`, EP0 64, one configuration, interface 0 with alt 0 and alt 1 (bulk `0x01` OUT / `0x81` IN, 512 in HS), strings `Native Instruments`, `Kore controller 2`, serial. v8's copy is at `0x166` of `work/fw/kore2_v8_ram.bin`.
-- **Decisions.**
-  - `bcdDevice`: use a value distinct from stock so `kore2view` and a person can tell the clone from v8. Recommended: yes. NI's own loaders compare against `0x000A`, which is irrelevant on Linux.
-  - Serial: read the unit's own with `kore2_load peek 0x252 16` before loading, or use the placeholder. Do not put a real serial into a committed file.
-  - MaxPower: v8 reports 400 mA, v10 210 mA. The measured unit uses 400, so copy that.
-- **Done when** after `load` the device re-enumerates; `lsusb -v` and `kore2_probe` differ from stock only in `bcdDevice` (and serial if placeholder); `0xA0` still answers so the image can be reloaded without a replug; a replug returns `0x0008`.
+- **Scope.** RENUM with a DISCON pulse. EP0 setup handling for GET_DESCRIPTOR (types 1, 2, 3, 6, 7), SET/GET_CONFIGURATION, SET/GET_INTERFACE, GET_STATUS, CLEAR/SET_FEATURE (endpoint halt). Stall everything else: vendor and class requests, SET_DESCRIPTOR, SYNCH_FRAME, remote wakeup and test mode. No interrupts: the main loop polls SUDAV and bus reset, and reads the speed from `USBCS.HSM` when a descriptor is asked for. No EP1 service yet.
+- **Descriptors** [read, 4.1; v8 measured]: `17cc:4712`, class `ff/ff/ff`, EP0 64, one configuration, interface 0 with alt 0 and alt 1 (bulk `0x01` OUT / `0x81` IN, 512 in HS), strings `Native Instruments`, `Kore controller 2`, `Highspeed`, `Fullspeed`, serial. v8's copy is at `0x166` of `work/fw/kore2_v8_ram.bin`.
+- **Decisions (taken 2026-11-01 when M1 was built; each is one line to change):**
+  - `bcdDevice` **`0xA001`** ("fw-A, milestone 1"; `FWA_BCD` in `common/desc.h`), distinct from stock's `0x0008`/`0x000A`.
+  - Serial: placeholder **`SN-FWA00000`** plus 5 spaces, the same 16-character shape as stock's. The bench already reads stock's descriptors before a load, so it could later patch the unit's own serial into the image in memory, keeping the real serial out of git.
+  - MaxPower: v8's (400 mA high speed, 476 mA full speed).
+  - Full-speed config: bulk wMaxPacketSize **64**, as v10 has it; v8's 512 is not allowed at full speed (10.7, corrected). At high speed this difference shows only in the other-speed descriptor. The type byte is set per request (2 for the active config, 7 for other-speed), so the v8 quirk of storing `07` does not carry over.
+  - Clock: M1 writes `CPUCS = 0x0A` (24 MHz, CLKOUT on, as stock; 10.8) instead of inheriting it.
+  - Suspend is not handled (stock idles the core). A suspended bus-powered device should draw under 2.5 mA; this only matters if the host suspends it.
+- **Code.** `common/` holds what later milestones reuse: `fx2regs.h` (registers; a host build maps them onto an array), `usb.c` (renumeration and EP0), `desc.c` (descriptors), `delay.c` (Timer 0 milliseconds). `m1/m1.c` is the image: clock, debug block, renumerate, poll. RAM map: code below `0x3000`, variables `0x3000..0x3DFF`, debug block at `0x3E00`. M1's debug block holds `K2M1`, boots, flags (speed, configured), config, alt, SETUP and stall counts, and the last 16 SETUP packets (layout in `m1/m1.c`).
+- **Offline tests [done].** `make -C fw test`: `usb.c` and `desc.c` under gcc against a mock register file, 316 checks (every descriptor against v8's bytes, also checked against the local dump if present; truncation to wLength; other-speed with type 7; the state requests; every stall). `make -C fw sim`: the real `build/m1.ihx` in SDCC's 8051 simulator (ucsim) with 16 requests and the debug block, which checks SDCC's code, not just the C. kore2view's M1 checks were run against a fake libusb whose clone answers through the same `usb.c`, and all ten passed. None of these has the FX2's USB core, so RENUM, DISCON, HSNAK, SUDAV timing and real speed negotiation are untested until the device runs it.
+- **Done when** after `load` the device re-enumerates; `lsusb -v` and `kore2_probe` differ from stock only in `bcdDevice` and the serial (and the other-speed packet size above); `0xA0` still answers so the image can be reloaded without a replug; a replug returns `0x0008`. kore2view's M1 checks cover all of this except `lsusb`: stock's descriptors read before the load, comparison after, a peek while M1 runs, the replug.
 - **Risk.** A bad descriptor leaves a device the host cannot talk to except through `0xA0`; recovery is a replug.
 
 ## M2: EP1 core
