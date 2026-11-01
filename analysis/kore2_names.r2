@@ -1,5 +1,5 @@
 ; radare2 flags for work/fw/kore2_4712.bin (KORE 2 stock firmware v10).
-; Use:  r2 -a 8051 -b 8 -N -i tools/kore2_names.r2 work/fw/kore2_4712.bin
+; Use:  r2 -a 8051 -b 8 -N -i analysis/kore2_names.r2 work/fw/kore2_4712.bin
 ; Names are from static reading only; see FIRMWARE_NOTES.md for confidence.
 f reset_entry          @ 0x0059
 f main                 @ 0x012d

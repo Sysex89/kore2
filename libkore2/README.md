@@ -1,12 +1,12 @@
 # libkore2
 
-Open-source host driver for the Native Instruments KORE 2 (USB `17cc:4712`) on its stock firmware. C, libusb-1.0, no other dependencies. Written from the reverse-engineering notes in `../FIRMWARE_NOTES.md` and **never run against a real device yet**: treat everything as unverified until the checks in `../OPEN_QUESTIONS.md` are done.
+Open-source host driver for the Native Instruments KORE 2 (USB `17cc:4712`) on its stock firmware. C, libusb-1.0, no other dependencies. Written from the reverse-engineering notes in `../docs/FIRMWARE_NOTES.md` and **never run against a real device yet**: treat everything as unverified until the checks in `../docs/OPEN_QUESTIONS.md` are done.
 
 ## Layout
 
 - `include/kore2.h`: the whole public API, with the section of the notes each part comes from.
 - `src/kore2_proto.c`: EP1 command builders, device-info parse, LED tables, report decoding into events.
-- `src/kore2_knob.c`: endless-knob decode, plausibility filter, unwrap and quantise (port of `../tools/knob_model.py`).
+- `src/kore2_knob.c`: endless-knob decode, plausibility filter, unwrap and quantise (port of `../analysis/knob_model.py`).
 - `src/kore2_lcd.c`: NI's LCD init and the changed-chunks-only blit.
 - `src/kore2_usb.c`: libusb open/claim/send/receive. The only file that needs libusb.
 - `tools/kore2ctl.c`: tiny CLI: `info`, `events`, `led`, `backlight`.
@@ -25,7 +25,7 @@ No firmware upload, no `0xA0`, no raw I2C, no EEPROM access, no PSoC writes othe
 
 ## Known gaps
 
-MIDI in/out (commands `06`/`07`) is not implemented. Analog items are raw 12-bit values with no calibration or switch/pedal logic. LED brightness is linear. Steps per physical knob turn are open: the slow clockwise turn gave about 750 steps, not the 400 the NI constants suggest (OPEN_QUESTIONS.md C1). Clockwise is positive, and the touch bit to knob mapping and the button debounce come from the first real captures (`../FIRMWARE_NOTES.md` 10.6).
+MIDI in/out (commands `06`/`07`) is not implemented. Analog items are raw 12-bit values with no calibration or switch/pedal logic. LED brightness is linear. Steps per physical knob turn are open: the slow clockwise turn gave about 750 steps, not the 400 the NI constants suggest (OPEN_QUESTIONS.md C1). Clockwise is positive, and the touch bit to knob mapping and the button debounce come from the first real captures (`../docs/FIRMWARE_NOTES.md` 10.6).
 
 ## Input events and debounce
 

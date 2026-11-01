@@ -27,15 +27,15 @@ Static analysis only. Nothing here was run on hardware, and no vendor binary was
 
 ## 2. Sources and tools
 
-| File (`drivers/`) | SHA-256 |
+| File (`reference/drivers/`) | SHA-256 |
 |---|---|
 | `Kore_2_Controller_300_PC_p.zip` (driver 3.0.0 R625, built 2011-04-11) | `255376e6…bcc81` |
 | `Kore_2_Controller_260_Mac_p.dmg` (driver 2.6.0 R82) | `5d7d1790…8b62` |
 | Controller Editor installer, inside the PC package at `mFileBagIDE.dll/bag/Controller Editor Setup PC.exe` | `b7c99270…98959` |
 
 - Extracted copies are in `work/` and are **untrusted vendor binaries**: don't run them. Documents from the Controller Editor are in `work/ce_txt/`.
-- Scripts in `tools/`: `fx2parse.py` (find FX2 record chains in a binary), `fx2extract.py` (write flat images to `work/fw/`), `kore2_names.r2` (radare2 flags for the firmware), `knob_model.py` (reference model of the knob decode and noise filter, with self-tests: run `python3 -I tools/knob_model.py`).
-- Disassembly: `r2 -a 8051 -b 8 -N -i tools/kore2_names.r2 work/fw/kore2_4712.bin`. A labelled listing is at `work/fw/kore2_4712.dis`. The service is read as raw x86 from `work/drv/nihs32_text.bin` (`-a x86 -b 32 -m 0x401000`).
+- Scripts in `analysis/`: `fx2parse.py` (find FX2 record chains in a binary), `fx2extract.py` (write flat images to `work/fw/`), `kore2_names.r2` (radare2 flags for the firmware), `knob_model.py` (reference model of the knob decode and noise filter, with self-tests: run `python3 -I analysis/knob_model.py`).
+- Disassembly: `r2 -a 8051 -b 8 -N -i analysis/kore2_names.r2 work/fw/kore2_4712.bin`. A labelled listing is at `work/fw/kore2_4712.dis`. The service is read as raw x86 from `work/drv/nihs32_text.bin` (`-a x86 -b 32 -m 0x401000`).
 
 ## 3. How firmware reaches the device
 
@@ -237,7 +237,7 @@ This is the same order as the Linux driver. Each pair goes through `Knob::update
    - **Trend** against the last *received* sample: moving the same way as the previous trend gives `-1`, reversing gives `+1` (per value).
    - A knob flag at `+0x2c` (zero from the constructor, no setter found) would give `-3`.
    - If `s >= t` the pair is **accepted**: the direction of the move is stored, `(Aa, Ab) = (Pa, Pb) = (a, b)` and the counter resets. Otherwise `(Pa, Pb) = (a, b)` and the caller **keeps using the last accepted pair**, so no motion is reported.
-   In practice a stationary knob needs `|da| + |db|` of roughly **7 to 9 ADC counts** to move, less during continuous motion. A reference model with synthetic tests is in `tools/knob_model.py` (it reproduces the decode within 0.33 degrees on clean signals, rejects +/-2-count jitter, and tracks a slow turn). It is reconstructed from the code and **not validated on hardware**. [read; model unvalidated]
+   In practice a stationary knob needs `|da| + |db|` of roughly **7 to 9 ADC counts** to move, less during continuous motion. A reference model with synthetic tests is in `analysis/knob_model.py` (it reproduces the decode within 0.33 degrees on clean signals, rejects +/-2-count jitter, and tracks a slow turn). It is reconstructed from the code and **not validated on hardware**. [read; model unvalidated]
 2. **Decode** (`0x401250`), identical to Linux `decode_erp` but in floating point. With `H = 268`, `L = -7`, `R = H - L = 275`, `M = (H + L)/2 = 130`: `weight_b = clamp(|M - a| - (R/2 - 100)/2, 0, 100)`, `weight_a = 100 - weight_b`; `pos_b = (b - L) + 1.5R` (wrapped at `2R`) if `a < M`, else `H - b + R/2`; `pos_a = a - L` if `b > M`, else `H - a + R`. The result is `(pos_a*weight_a + pos_b*weight_b)` normalised to a 0–1 fraction of a turn. [read; the final normalisation inferred from the stack code]
 3. **First sample** is only stored (sentinel `-999.0`).
 4. **Unwrap** (`0x401390`): if the position jumped by more than ±0.5 since the last sample it counts a turn up or down, and returns `turns + position - offset`.
@@ -307,7 +307,7 @@ OpenKoreBridge's page packet is `08 00 03 B<page> 00 10` (page then a column add
 
 - **Protocol specification for the host driver (goal 1).** A standalone document that collects, without needing the disassembly: the EP1 command set and reply layouts (4.2), the report formats and decode rules (4.3, 5.3), the LED and LCD models, and the config block (5.2). It would be the input for an open-source driver and for a test tool. Waiting on more disassembly so it can be written once.
 - **Read-only bring-up tool** (libusb): print `bcdDevice`, send GET_DEVICE_INFO, enable AUTO_MSG and dump decoded reports. No writes. Needs a device and the `lsusb` check in 3.3.
-- **Reference decoder**: started. `tools/knob_model.py` covers the knob decode and noise filter (synthetic tests only). Still to do: `Knob::update` unwrap/quantise, the wheel, buttons and the analog items, and a test against recorded real reports once a device is available.
+- **Reference decoder**: started. `analysis/knob_model.py` covers the knob decode and noise filter (synthetic tests only). Still to do: `Knob::update` unwrap/quantise, the wheel, buttons and the analog items, and a test against recorded real reports once a device is available.
 - **PSoC protocol capture**: a logic-analyzer capture of `SV1` SDA/SCL during normal use would give the I2C bytes for 4.3 without touching the PSoC firmware.
 
 ## 10. Test plan: does v8 accept `0xA0`? (draft, nothing run)
@@ -376,8 +376,8 @@ v8 `0x82d` is the same routine as v10 `0x847` (same instructions, different scra
 - **`read 0x25 32` and `read 0x26 32`:** status 0, all 32 bytes zero. Reading the LED chips is harmless and returns nothing useful (they look write-only).
 - **`read 0x27 32`:** status 0; all zero **except byte 15 = `0xd0`**. Earlier 9-byte reads were all zero, which is consistent (offset 15 is past the 9 bytes). A single constant byte this far in could be an ID, a version or a calibration value, or a changing reading. One sample cannot tell; repeat reads are needed.
 
-### 10.6 Results: `kore2ctl record` captures (buddy's unit, v8, `records/*.txt`, 2026-10-31) [measured]
-Twelve files in `records/` (untracked): idle, buttons, wheel, touch, knob1..8. Every file stops well before its nominal length (e.g. touch 12 s of 40, buttons 30 s of 60) because `record` ends on Ctrl-C and the buddy stopped it once done; the idle file runs the full 60 s. Decoded two ways that agree: `tools/knob_model.py` and the libkore2 C code (a replay harness linking `kore2_proto.c` and `kore2_knob.c`, no libusb).
+### 10.6 Results: `kore2ctl record` captures (buddy's unit, v8, `captures/*.txt`, 2026-10-31) [measured]
+Twelve files in `captures/`: idle, buttons, wheel, touch, knob1..8. Every file stops well before its nominal length (e.g. touch 12 s of 40, buttons 30 s of 60) because `record` ends on Ctrl-C and the buddy stopped it once done; the idle file runs the full 60 s. Decoded two ways that agree: `analysis/knob_model.py` and the libkore2 C code (a replay harness linking `kore2_proto.c` and `kore2_knob.c`, no libusb).
 - **Report triggers (C7).** `04` (IO) arrives about every **1.0 s** and `03` (analog) about every **1.18 s** even at rest, so they are timer heartbeats as well as on-change reports. `02` (encoders) is sent only when a raw byte changes: 16 reports in 60 s at rest, 20 to 45 per second while a knob moves (knob 4: median gap 22 ms, 90th percentile 60 ms, max 878 ms). Button and touch changes arrive immediately as `04`.
 - **Stale tails confirmed.** The last byte of a `04` reply equals byte 7 of the previous `02` payload, and `03` bytes 10..15 equal `02` payload bytes 10..15. A parser must ignore bytes past the real block (IO 7 bytes, analog 9, encoders 16).
 - **Idle jitter (C2).** Encoder bytes move by 1, rarely 2, counts at rest; 16 reports in 60 s. The libkore2 filter turns all of that into **zero knob events** (threshold 9 is fine). The 4 `ANALOG` events seen in the replay are the one-off first sample, all zeros.

@@ -1,11 +1,11 @@
 # fw-A milestones
 
-Plan: a clean-room, stock-compatible firmware for the KORE 2's FX2LP, loaded into **RAM only**, so `libkore2` and `kore2view` can test every step. Confidence labels follow `FIRMWARE_NOTES.md`: **[measured]** on the buddy's unit, **[read]** from a disassembly, **[inferred]**, **[open]**. Section numbers refer to that file.
+Plan: a clean-room, stock-compatible firmware for the KORE 2's FX2LP, loaded into **RAM only**, so `libkore2` and `kore2view` can test every step. Confidence labels follow [`docs/FIRMWARE_NOTES.md`](../docs/FIRMWARE_NOTES.md): **[measured]** on the buddy's unit, **[read]** from a disassembly, **[inferred]**, **[open]**. Section numbers refer to that file.
 
 ## Rules for every milestone
 
 - **RAM only.** No write to U101 (EEPROM) and no PSoC write before M4. A replug restores the stock firmware. The EEPROM stays untouched until a verified backup exists (A6, A7).
-- **Each milestone ends with** a tarball from `tools/package.sh`, exact steps for the buddy, and the results written into `OPEN_QUESTIONS.md` / `FIRMWARE_NOTES.md`. The owner has no unit of their own (E4), so one device run is one round trip. Keep steps small and ordered, each stopping at the first failure.
+- **Each milestone ends with** a tarball from `tools/package.sh`, exact steps for the buddy, and the results written into `docs/OPEN_QUESTIONS.md` / `docs/FIRMWARE_NOTES.md`. The owner has no unit of their own (E4), so one device run is one round trip. Keep steps small and ordered, each stopping at the first failure.
 - **Oracle.** Where possible a milestone is judged by comparing the clone against stock v8 with the same tool and the same inputs, not by eye.
 - **Reload without replug** should work once M1 exists, because the FX2 core answers `0xA0` itself (10.7). Confirm it in M1; it makes later iterations cheaper.
 - **Image budget.** Code and data share the 16 KB RAM. v10 is 4,840 bytes, so there is room. Stock's data lives around XDATA `0x3600`; keep ours at fixed, documented addresses so `kore2_load peek` can inspect them.

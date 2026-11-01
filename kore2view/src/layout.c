@@ -3,7 +3,7 @@
 
 /*
  * Positions are pixel coordinates in the product photos front.jpg (1024x567) and
- * back.jpg (700x118) at the repo root, scaled uniformly onto the plates.
+ * back.jpg (700x118) in reference/ (untracked), scaled uniformly onto the plates.
  *
  * What the photos settle: the control arrangement and the printed names (4+4
  * softkeys above and below a 4x2 knob grid, LCD in the middle, arrow cross under

@@ -1,4 +1,4 @@
-/* Knob (endless analog pot) decoding. Port of tools/knob_model.py, which was
+/* Knob (endless analog pot) decoding. Port of analysis/knob_model.py, which was
  * reconstructed from NIHardwareService.exe (FIRMWARE_NOTES.md 5.3). Not
  * validated on hardware. */
 #include "kore2.h"

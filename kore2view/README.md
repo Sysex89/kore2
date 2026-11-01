@@ -2,7 +2,7 @@
 
 An SDL3 desktop app that draws the KORE 2 front and rear plate and lights up the control you operate, so the IO-bit → button mapping in `libkore2` can be checked by eye. Press a physical button: the widget that lights is the one our mapping says it is. If it's the wrong widget, the mapping (or the layout) is wrong.
 
-Status: developed against recorded captures (`records/*.txt`, headless). The user has since run it on the live device and reports the mapping checks out; no per-bit log was kept.
+Status: developed against recorded captures (`captures/*.txt`, headless). The user has since run it on the live device and reports the mapping checks out; no per-bit log was kept.
 
 ## Build
 
@@ -24,7 +24,7 @@ Text uses SDL3's built-in debug font (`SDL_RenderDebugText`), so there is no SDL
 ```
 ./kore2view                       # live device 17cc:4712
 ./kore2view --detach              # live, detaching snd-usb-caiaq first (Linux)
-./kore2view --replay ../records/buttons.txt [--speed 4]   # no device needed
+./kore2view --replay ../captures/buttons.txt [--speed 4]   # no device needed
 ./kore2view --ids                 # show raw IO bit / knob / analog ids on every widget (key I toggles)
 ```
 
@@ -51,7 +51,7 @@ The header counts buttons seen out of the 22 that have a widget. IO bits 1 and 7
 
 ## What is known and what is inferred
 
-Positions come from the product photos `front.jpg` and `back.jpg` at the repo root (untracked, like the other photos), so the arrangement and printed names are real: 4+4 softkeys around a 4x2 knob grid, LCD, arrow cross, Control/Sound/F1/F2/Enter/Esc round the wheel, Stop/Play/Rec, a speaker button; rear FS 1-2, PEDAL 1-2, USB, MIDI IN/OUT. Coordinates are stored as photo pixels in `src/layout.c`.
+Positions come from the product photos `front.jpg` and `back.jpg` in `reference/` (untracked, like the other photos), so the arrangement and printed names are real: 4+4 softkeys around a 4x2 knob grid, LCD, arrow cross, Control/Sound/F1/F2/Enter/Esc round the wheel, Stop/Play/Rec, a speaker button; rear FS 1-2, PEDAL 1-2, USB, MIDI IN/OUT. Coordinates are stored as photo pixels in `src/layout.c`.
 
 **Which IO bit sits under which printed name is what this tool tests**, and part of it is inference (listed in the comment at the top of `layout.c`). The one to watch: **F1 = bit 4 and F2 = bit 0**. `FIRMWARE_NOTES.md` calls them View and Menu (Linux driver comments), but the recorded press order for byte 0 (`2 6 4 0 3 5`) reads Control, Sound, F1, F2, Enter, Esc in the device's reading order only with that assignment. The speaker button as Listen (bit 12) and the top/bottom softkey order (bits 19 18 17 16, then 20..23) are also inferred. If a wrong widget lights, change one row in `front_raw[]`.
 

@@ -1,22 +1,25 @@
-# Whitelist: track only the notes and our own tools.
+# Whitelist: track only our own code, docs and captures. Everything else at the
+# top level (reference/, work/, dist/) is local material that stays out of git.
 /*
 !/.gitignore
+!/README.md
 !/CLAUDE.md
-!/FIRMWARE_NOTES.md
-!/tools/
-!/OPEN_QUESTIONS.md
+!/docs/
 !/libkore2/
 !/kore2view/
 !/fw/
+!/tools/
+!/analysis/
+!/captures/
 
-# Build and release artifacts under tools/
+# Build outputs
 /tools/kore2_probe
 /tools/kore2_info
 /tools/kore2_a0
 /tools/kore2_i2c
 /tools/kore2_load
 /tools/kore2_ram.bin
-/tools/__pycache__/
+__pycache__/
 *.tar.gz
 /libkore2/*.o
 /libkore2/*.a
