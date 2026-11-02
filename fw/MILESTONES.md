@@ -11,15 +11,15 @@ Plan: a clean-room, stock-compatible firmware for the KORE 2's FX2LP, loaded int
 - **Image budget.** Code and data share the 16 KB RAM. v10 is 4,840 bytes, so there is room. Stock's data lives around XDATA `0x3600`; keep ours at fixed, documented addresses so `kore2_load peek` can inspect them.
 - **Toolchain:** SDCC, small model, `--code-loc 0x0000`, built by `make -C fw`.
 
-## M0: loader and a program that only counts (passed on the device 2026-11-01; replug step not logged)
+## M0: loader and a program that only counts (passed on the device 2026-11-01; replug confirmed 2026-11-02)
 
 - `tools/kore2_load` (hold, clear, write, read back, release) and `m0/m0.c`. The same steps and checks run from `kore2view`'s firmware column (both use `libkore2/src/kore2_fx2.c`).
 - **Done when** the tester's run (`tools/README.txt` item 6) shows: `ramtest` OK and restored, `load` verified, `peek 0x3e00 16` shows `K2M0`, boots 1, counter above 0, a second `peek` shows boots 2 and a larger counter, and a replug restores `bcdDevice 0x0008`.
 - **Answers:** A2 (does a RAM write and load work on v8). Everything below depends on it.
 - **If it fails:** stop and look at where. A refused write points at the `0xA0` path, a hang at the hold or release. Do not start M1.
-- **Result [measured, notes 10.8]:** every check passed from `kore2view` (counter about 93,800/s, which puts the core at 24 MHz, inherited from v8). The saved log ends before the replug, so the last criterion rests on the tester's word until a log shows it.
+- **Result [measured, notes 10.8]:** every check passed from `kore2view` (counter about 93,800/s, which puts the core at 24 MHz, inherited from v8). A rerun on 2026-11-02 (log `kore2view-log-20261102-213942.txt`) passed every check again, replug included: after the replug the device reported input, which only stock can do (M0 has no USB code).
 
-## M1: USB enumeration (built and tested offline, not yet run on the device)
+## M1: USB enumeration (passed on the device 2026-11-02 except the replug, not yet logged)
 
 - **Scope.** RENUM with a DISCON pulse. EP0 setup handling for GET_DESCRIPTOR (types 1, 2, 3, 6, 7), SET/GET_CONFIGURATION, SET/GET_INTERFACE, GET_STATUS, CLEAR/SET_FEATURE (endpoint halt). Stall everything else: vendor and class requests, SET_DESCRIPTOR, SYNCH_FRAME, remote wakeup and test mode. No interrupts: the main loop polls SUDAV and bus reset, and reads the speed from `USBCS.HSM` when a descriptor is asked for. No EP1 service yet.
 - **Descriptors** [read, 4.1; v8 measured]: `17cc:4712`, class `ff/ff/ff`, EP0 64, one configuration, interface 0 with alt 0 and alt 1 (bulk `0x01` OUT / `0x81` IN, 512 in HS), strings `Native Instruments`, `Kore controller 2`, `Highspeed`, `Fullspeed`, serial. v8's copy is at `0x166` of `work/fw/kore2_v8_ram.bin`.
@@ -34,6 +34,7 @@ Plan: a clean-room, stock-compatible firmware for the KORE 2's FX2LP, loaded int
 - **Offline tests [done].** `make -C fw test`: `usb.c` and `desc.c` under gcc against a mock register file, 316 checks (every descriptor against v8's bytes, also checked against the local dump if present; truncation to wLength; other-speed with type 7; the state requests; every stall). `make -C fw sim`: the real `build/m1.ihx` in SDCC's 8051 simulator (ucsim) with 16 requests and the debug block, which checks SDCC's code, not just the C. kore2view's M1 checks were run against a fake libusb whose clone answers through the same `usb.c`, and all ten passed. None of these has the FX2's USB core, so RENUM, DISCON, HSNAK, SUDAV timing and real speed negotiation are untested until the device runs it.
 - **Done when** after `load` the device re-enumerates; `lsusb -v` and `kore2_probe` differ from stock only in `bcdDevice` and the serial (and the other-speed packet size above); `0xA0` still answers so the image can be reloaded without a replug; a replug returns `0x0008`. kore2view's M1 checks cover all of this except `lsusb`: stock's descriptors read before the load, comparison after, a peek while M1 runs, the replug.
 - **Risk.** A bad descriptor leaves a device the host cannot talk to except through `0xA0`; recovery is a replug.
+- **Result [measured, notes 10.9]:** every check passed from `kore2view`. The clone was back as `0xA001` after 2.9 s, at high speed, with descriptors equal to stock except the agreed bytes, configured with alt 1, 0 stalls in 23 SETUPs. The peek's hold and release worked while M1 ran, so reload without a replug should work (not tried). The log was saved before the replug, so that last criterion is still open; M0 showed a replug restores stock (10.8). Seen on the way: `snd-usb-caiaq` most likely binds to the clone and gives up after 1 s without an EP1 `01` reply, which M2 provides.
 
 ## M2: EP1 core
 

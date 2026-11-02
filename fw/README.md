@@ -13,7 +13,7 @@ Detail, acceptance tests, risks and open decisions for each milestone: [`MILESTO
 | Milestone | Content | Status |
 |---|---|---|
 | M0 | Loader (`kore2_load`) and a test image that only counts in RAM (`m0/m0.c`) | passed on the tester's unit (2026-11-01) |
-| M1 | USB enumeration: renumerates with stock's descriptors, answers EP0 (`m1/m1.c`, `common/`) | built and tested offline, not yet run on a device |
+| M1 | USB enumeration: renumerates with stock's descriptors, answers EP0 (`m1/m1.c`, `common/`) | passed on the tester's unit (2026-11-02); replug not yet logged |
 | M2 | EP1 core: dispatcher, cmds `01` and `0b` | not started |
 | M3 | Inputs: I2C master, read `0x24`/`0x23`/`0x27`, reports `04`/`02`/`03`, touch debounce | not started |
 | M4 | Outputs: LEDs `0c`, config `0f`, startup animation (first PSoC writes) | not started |
