@@ -13,54 +13,17 @@ It also runs the 1.5 s DISCON wait on the simulated Timer 0.
 Usage: python3 -I tests/sim_m1.py build/m1.ihx build/m1/m1.rst
 """
 import os
-import re
-import select
-import shutil
-import subprocess
 import sys
-import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # -I leaves the script's directory off the path
+from ucsim import Sim, find_call
 
 IHX, RST = sys.argv[1], sys.argv[2]
-S51 = shutil.which("s51") or shutil.which("sdcc-s51")
-if not S51:
-    sys.exit("s51 (ucsim, part of the sdcc package) not found")
-
 # Stop right before and right after main's call to usb_poll().
-with open(RST) as f:
-    for line in f:
-        m = re.match(r"\s*([0-9A-F]{6}) 12 [0-9A-F]{2} [0-9A-F]{2} .*lcall\s+_usb_poll", line)
-        if m:
-            BEFORE = int(m.group(1), 16)
-            AFTER = BEFORE + 3
-            break
-    else:
-        sys.exit("no 'lcall _usb_poll' in " + RST)
-p = subprocess.Popen([S51, "-t", "8052", "-q", IHX], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-def read_quiet(ms=150, need=None, limit=60.0):
-    """ucsim prints no prompt on a pipe: read until the output goes quiet, or until `need` arrives."""
-    buf = b""; t_end = time.time() + limit
-    while time.time() < t_end:
-        r, _, _ = select.select([p.stdout], [], [], ms / 1000)
-        if r:
-            ch = os.read(p.stdout.fileno(), 65536)
-            if not ch: break
-            buf += ch
-        elif need is None or need in buf:
-            break
-    return buf.decode(errors="replace")
-read_quiet(300)
-def cmd(c):
-    p.stdin.write((c + "\n").encode()); p.stdin.flush()
-    return read_quiet(need=b"Stop at" if c == "run" else None)
-def mem(a, n):
-    out = cmd(f"dump xram {a:#x} {a+n-1:#x}")
-    m = {}
-    for line in out.splitlines():
-        r = re.match(r"^0x([0-9a-f]{4})\s+((?:[0-9a-f]{2} ?)+)", line)
-        if r:
-            for i, x in enumerate(r.group(2).split()): m[int(r.group(1), 16) + i] = int(x, 16)
-    return [m[a + i] for i in range(n)]
-def setx(a, data): cmd(f"set memory xram {a:#x} " + " ".join(f"{x:#x}" for x in data))
+BEFORE = find_call(RST, "usb_poll")
+AFTER = BEFORE + 3
+sim = Sim(IHX)
+cmd, mem, setx = sim.cmd, sim.mem, sim.setx
 
 reqs = [
     ("GET_DESCRIPTOR device 64",   [0x80,6,0,1,0,0,64,0], 18),
@@ -103,7 +66,7 @@ print(f"  magic {bytes(d[:4]).decode()} boots {d[4]} flags {d[5]:02x} config {d[
 print("  trace slot 0:", bytes(d[16:24]).hex(' '), " slot 15:", bytes(d[16+15*8:24+15*8]).hex(' '))
 cs = mem(0xe600, 1)[0]; usbcs = mem(0xe680, 1)[0]
 print(f"  CPUCS {cs:02x} USBCS {usbcs:02x}")
-p.stdin.write(b"quit\n"); p.stdin.flush(); p.wait(timeout=10)
+sim.close()
 want_mask = sum(1 << i for i, r in enumerate(reqs) if r[2] == 'stall')
 checks = [(bytes(d[:4]) == b"K2M1", "magic"), (d[4] == 1, "boots 1"), (d[5] == 0x07, "flags: high speed, configured, reconnected"),
           (d[6] == 1 and d[7] == 1, "config 1, alt 1"), ((d[8] | d[9] << 8) == len(reqs), "setup count"),

@@ -21,10 +21,14 @@ CFLAGS ?= -Wall -Wextra -O1 -g
 
 COMMON = common/usb.c common/desc.c common/delay.c
 COMMON_H = common/fx2regs.h common/usb.h common/desc.h
+# From M2 on: EP1 and the shared debug block. M1 does not link them, so its
+# tested image stays as it was.
+COMMON2 = $(COMMON) common/ep1.c common/debug.c
+COMMON2_H = $(COMMON_H) common/ep1.h common/debug.h
 
-all: build/m0.ihx build/m1.ihx
+all: build/m0.ihx build/m1.ihx build/m2.ihx
 
-build build/m1:
+build build/m1 build/m2:
 	mkdir -p $@
 
 build/m0.ihx: m0/m0.c | build
@@ -40,16 +44,32 @@ build/m1.ihx: $(M1_REL)
 	$(SDCC) $(SDFLAGS) -o build/m1/m1.ihx $(M1_REL)
 	cp build/m1/m1.ihx $@
 
+# Each milestone reports its own bcdDevice (0xA000 + milestone; desc.h).
+M2_FLAGS = $(SDFLAGS) -DFWA_BCD=0xA002
+M2_REL = build/m2/m2.rel $(patsubst common/%.c,build/m2/%.rel,$(COMMON2))
+build/m2/%.rel: m2/%.c $(COMMON2_H) | build/m2
+	$(SDCC) $(M2_FLAGS) -Icommon -c -o $@ $<
+build/m2/%.rel: common/%.c $(COMMON2_H) | build/m2
+	$(SDCC) $(M2_FLAGS) -Icommon -c -o $@ $<
+build/m2.ihx: $(M2_REL)
+	$(SDCC) $(M2_FLAGS) -o build/m2/m2.ihx $(M2_REL)
+	cp build/m2/m2.ihx $@
+
 # Host tests: the EP0 code under gcc against a mock register file.
 build/test_usb: tests/test_usb.c common/usb.c common/desc.c $(COMMON_H) | build
 	$(CC) $(CFLAGS) -DFX2_HOST_TEST -Icommon -o $@ tests/test_usb.c common/usb.c common/desc.c
 
-test: build/test_usb
-	./build/test_usb
+build/test_ep1: tests/test_ep1.c common/ep1.c common/ep1.h common/fx2regs.h | build
+	$(CC) $(CFLAGS) -DFX2_HOST_TEST -Icommon -o $@ tests/test_ep1.c common/ep1.c
 
-# The real M1 image in SDCC's 8051 simulator (needs s51 from the sdcc package).
-sim: build/m1.ihx
+test: build/test_usb build/test_ep1
+	./build/test_usb
+	./build/test_ep1
+
+# The real images in SDCC's 8051 simulator (needs s51 from the sdcc package).
+sim: build/m1.ihx build/m2.ihx
 	python3 -I tests/sim_m1.py build/m1.ihx build/m1/m1.rst
+	python3 -I tests/sim_m2.py build/m2.ihx build/m2/m2.rst
 
 clean:
 	rm -rf build

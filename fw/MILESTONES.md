@@ -36,12 +36,20 @@ Plan: a clean-room, stock-compatible firmware for the KORE 2's FX2LP, loaded int
 - **Risk.** A bad descriptor leaves a device the host cannot talk to except through `0xA0`; recovery is a replug.
 - **Result [measured, notes 10.9]:** every check passed from `kore2view`. The clone was back as `0xA001` after 2.9 s, at high speed, with descriptors equal to stock except the agreed bytes, configured with alt 1, 0 stalls in 23 SETUPs. The peek's hold and release worked while M1 ran, so reload without a replug should work (not tried). The log was saved before the replug, so that last criterion is still open; M0 showed a replug restores stock (10.8). Seen on the way: `snd-usb-caiaq` most likely binds to the clone and gives up after 1 s without an EP1 `01` reply, which M2 provides.
 
-## M2: EP1 core
+## M2: EP1 core (built and tested offline, not yet run on the device)
 
-- **Scope.** Poll EP1 OUT, dispatch on byte 0, echo the command into EP1 IN byte 0, zero the IN buffer for replies [read, 4.2]. Commands `01` (device info, 15 bytes), `0b` (AUTO_MSG flags to three bytes), `05` and `09` (acknowledge only), anything else to the default reply.
-- **v8's `01` reply** [measured]: `01 08 00 02 08 03 20 00 00 00 00 00 01 01 02`. Keep every byte except `fw_version`, which is a decision (stay `8` for compatibility, or change and check that `libkore2` copes).
-- **Conformance script (new).** A fixed list of EP1 commands whose replies are deterministic, run against stock and the clone, replies diffed byte for byte. Add as `tools/` in this milestone.
-- **Done when** the conformance diff is empty apart from the agreed fields, and `kore2_info` / `kore2ctl` behave the same on both.
+- **Scope.** Poll EP1, dispatch on byte 0, echo the command into EP1 IN byte 0, zero the IN buffer before every command [read, 4.2]. Commands `01` (device info, 15 bytes), `05` and `0b` (1-byte acknowledgement; `0b` stores the three AUTO_MSG flags), `09` (no reply), anything else no reply.
+- **v8's dispatcher, read in full for this** [read, notes 10.10]: it does nothing while EP1 IN is busy or EP1 OUT is empty; the reply length starts at 0 and only `01` (15), `05`, `0b`, `0f` (1), the I2C commands and LED/LCD writes set one; a non-zero length is written to `EP1INBC`; `EP1OUTBC` is always written (re-armed). `09`, `0a`, `0d`, `0e` and everything from `0x10` change nothing and send nothing.
+- **Decisions (taken 2026-11-02 when M2 was built):**
+  - `fw_version` in the `01` reply stays **8**, so the reply is byte-identical to the tester's unit; `bcdDevice` (`0xA002`) is what tells the clone apart. A unit running stock v10 would answer `0a` there and the bench's comparison would flag it.
+  - Commands that need a peripheral (`00`, `02`..`04`, `06`..`08`, `0c`, `0f`) get **no reply** until their milestone, rather than a fake acknowledgement. No host waits for those replies (libkore2 and `snd-usb-caiaq` only wait for `01`), so nothing hangs.
+  - EP1 OUT is armed after the renumeration, as stock does, and again whenever the host changes the configuration or alternate setting (one register write; it cannot leave OUT unarmed after a reset).
+  - Each milestone reports its own `bcdDevice`, `0xA000` + milestone (`-DFWA_BCD` in the Makefile), so M1's image did not change.
+- **Code.** `common/ep1.c` (the dispatcher) and `common/debug.c` (the debug block from M2 on: M1's layout for bytes `0x00..0x91`, then EP1 counters, the AUTO_MSG flags and the last 8 commands; `common/debug.h`). `m2/m2.c` is M1's main loop plus `ep1_poll()`. 2,727 bytes.
+- **Offline tests [done].** `make -C fw test` adds `tests/test_ep1.c`: 139 checks of the dispatcher under gcc (the busy rules, zeroing, every command's reply or silence, stale bytes on a short `0b`, a zero-length packet). `make -C fw sim` adds `tests/sim_m2.py`: the real image in ucsim, configured over EP0, then 10 EP1 steps including a command that must wait for IN, and 13 debug-block checks. kore2view's M2 checks were run against a fake libusb that plays stock v8 and then runs `fw/common` as the clone: all ten passed, and a fake stock answering `fw_version 10` failed the comparison at step `01` as it should.
+- **Conformance [in the bench, not a separate tool].** The planned conformance script is kore2view's M2 check: the same EP1 script (AUTO_MSG off, `01`, `05`, `09`, `0a`, `0d`, `0e`, `10`, `ff`, then `01` and `05` queued back to back) is played at stock before the load and at the clone after it, and every reply is compared byte for byte; then 20 `01`s back to back. Every command in it is a no-op on stock v8 (10.10).
+- **Done when** on the unit: the clone's replies equal stock's for the whole script, the 20 back-to-back `01`s all come back, and the debug block counts the commands. Also expected, not checked by the bench: `snd-usb-caiaq` now binds to the clone (it gets its `01` reply), and kore2ctl / kore2_info work against it apart from input, which is M3.
+- **Not tested until the device runs it:** the real EP1 buffer handshake (BUSY bits, re-arming, data toggles after `SET_INTERFACE`), and whether a host that sends LED or LCD commands copes with silence.
 
 ## M3: inputs (I2C reads only)
 

@@ -1,0 +1,44 @@
+/*
+ * The debug block at 0x3E00, for images from M2 on (M1 keeps its own copy,
+ * fw/m1/m1.c, so its tested image does not change). Read with a peek: hold,
+ * read, release; the release restarts the image.
+ *
+ *   0x3E00  "K2M" + milestone digit
+ *   0x3E04  boots          1 on the first run, +1 on each restart
+ *   0x3E05  flags          b0 high speed, b1 configured, b2 reconnected
+ *   0x3E06  configuration  as set by the host
+ *   0x3E07  alt setting
+ *   0x3E08  setups (u16 LE)  SETUP packets this boot
+ *   0x3E0A  stalls (u16 LE)  of those, stalled
+ *   0x3E0C  bus resets this boot
+ *   0x3E0D  SETUP ring index  next slot of the trace below
+ *   0x3E0E  EP1 ring index    next slot of the EP1 trace
+ *   0x3E0F  layout version (2)
+ *   0x3E10  SETUP trace: the last 16 SETUP packets, 8 bytes each
+ *   0x3E90  stalled mask (u16 LE): bit i set if SETUP slot i was stalled
+ *   0x3E92  EP1 commands (u16 LE) handled this boot
+ *   0x3E94  EP1 replies (u16 LE) sent this boot
+ *   0x3E96  AUTO_MSG io, analog, erp as last set
+ *   0x3E99  0
+ *   0x3E9A  EP1 trace: the last 8 commands, 4 bytes each: OUT byte count,
+ *           the packet's first 3 bytes (fw/common/ep1.h); reply lengths are
+ *           not kept, the bench knows them from what it received
+ *
+ * 0x00..0x91 is M1's layout apart from byte 0x0E and the version, so the
+ * bench decodes the common part once.
+ */
+#ifndef FWA_DEBUG_H
+#define FWA_DEBUG_H
+
+#include <stdint.h>
+
+#define DEBUG_ADDR 0x3E00
+#define DEBUG_LEN 0xBA
+
+/* Keeps boots across restarts (when the magic matches), clears the rest. */
+void debug_boot(char milestone);
+void debug_setup(void); /* after usb_poll() handled a SETUP */
+void debug_ep1(void);   /* after ep1_poll() handled a command */
+void debug_state(void); /* once a main-loop pass: config, alt, flags, resets */
+
+#endif

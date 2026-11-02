@@ -33,6 +33,15 @@ void host_ep0_arm(uint8_t n); /* the tests capture each EP0 IN packet here */
 #define FX2_CLEAR_IRQ(reg, bits) ((reg) = (bits))
 #endif
 
+/* Three cycles after writing a register that crosses into the USB core's clock
+ * domain, before touching it again. Stock puts three nops after its EP0 and
+ * EP1 byte-count writes; fw-A copies that from M2 on. */
+#ifdef FX2_HOST_TEST
+#define SYNCDELAY
+#else
+#define SYNCDELAY __asm__("nop\n\tnop\n\tnop")
+#endif
+
 /* ---- general ---- */
 #define CPUCS FX2_XREG(0xE600)      /* b4:3 CLKSPD (00 12, 01 24, 10 48 MHz), b1 CLKOE */
 #define CPUCS_24MHZ_CLKOUT 0x0A     /* what stock v8 and v10 run with (FIRMWARE_NOTES 10.8) */
@@ -40,6 +49,7 @@ void host_ep0_arm(uint8_t n); /* the tests capture each EP0 IN packet here */
 /* ---- endpoint configuration ---- */
 #define EP1OUTCFG FX2_XREG(0xE610)
 #define EP1INCFG FX2_XREG(0xE611)
+#define EP1CFG_VALID_BULK 0xA0 /* b7 VALID, b5:4 type 10 = bulk; stock writes this to both */
 
 /* ---- interrupt request flags (polled here; write 1 to clear) ---- */
 #define USBIE FX2_XREG(0xE65C)
@@ -73,11 +83,14 @@ void host_ep0_arm(uint8_t n); /* the tests capture each EP0 IN packet here */
 #define EP1OUTCS FX2_XREG(0xE6A1)
 #define EP1INCS FX2_XREG(0xE6A2)
 #define EPCS_HSNAK 0x80     /* EP0CS: status stage NAKed until firmware writes 1 */
-#define EPCS_BUSY 0x02      /* EPx IN buffer still owned by the core */
+#define EPCS_BUSY 0x02      /* the core owns the buffer: IN not yet taken by the host, OUT armed and empty */
 #define EPCS_STALL 0x01
 
 #define SETUPDAT FX2_XBUF(0xE6B8) /* the 8-byte SETUP packet */
 #define EP0BUF FX2_XBUF(0xE740)   /* 64 bytes */
 #define EP0_SIZE 64
+#define EP1OUTBUF FX2_XBUF(0xE780) /* 64 bytes */
+#define EP1INBUF FX2_XBUF(0xE7C0)  /* 64 bytes */
+#define EP1_SIZE 64
 
 #endif
