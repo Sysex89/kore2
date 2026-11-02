@@ -1,4 +1,5 @@
 #include "fw.h"
+#include "kore2.h"
 #include "kore2_fx2.h"
 #include <SDL3/SDL.h>
 #include <errno.h>
@@ -13,8 +14,14 @@
 #define PEEK_LEN 16
 #define M0_WAIT_MS 1000
 #define M1_ID "KORE2-FW-A M1 USB enumeration"
-#define M1_DBG_LEN 0x92   /* fw/m1/m1.c: header, 16-entry SETUP trace, stalled mask */
-#define M1_REENUM_MS 10000 /* M1 waits 1.5 s off the bus, then the host enumerates it */
+#define M2_ID "KORE2-FW-A M2 EP1 core"
+/* Debug block of the clones: M1's is 0x92 bytes (fw/m1/m1.c), fw/common/debug.h
+ * (M2 on) adds EP1 up to 0xBA. Reading the longer one is harmless for M1. */
+#define DBG_LEN 0xBA
+#define REENUM_MS 10000  /* a clone waits 1.5 s off the bus, then the host enumerates it */
+#define EP1_QUIET_MS 150 /* a reply comes within microseconds; this much silence means none */
+#define EP1_BURST 20
+#define EP1_MAXREP 4
 #define JOURNAL_MAX (4u << 20) /* a whole session is a few KB; this only stops a runaway */
 
 /* ---- catalog ---- */
@@ -44,7 +51,10 @@ int fw_scan(const char *dir, fw_entry *out, int max)
         e->bytes = im.bytes;
         e->lo = im.lo;
         e->hi = im.hi;
-        e->test = k2_image_has(&im, M0_ID) ? FW_TEST_M0 : k2_image_has(&im, M1_ID) ? FW_TEST_M1 : FW_TEST_NONE;
+        e->test = k2_image_has(&im, M0_ID)   ? FW_TEST_M0
+                  : k2_image_has(&im, M1_ID) ? FW_TEST_M1
+                  : k2_image_has(&im, M2_ID) ? FW_TEST_M2
+                                             : FW_TEST_NONE;
     }
     SDL_free(names);
     SDL_qsort(out, (size_t)n, sizeof *out, by_name);
@@ -53,7 +63,10 @@ int fw_scan(const char *dir, fw_entry *out, int max)
 
 const char *fw_test_name(fw_test t)
 {
-    return t == FW_TEST_M0 ? "M0 counter check" : t == FW_TEST_M1 ? "M1 enumeration check" : "load + verify only";
+    return t == FW_TEST_M0   ? "M0 counter check"
+           : t == FW_TEST_M1 ? "M1 enumeration check"
+           : t == FW_TEST_M2 ? "M2 EP1 check"
+                             : "load + verify only";
 }
 
 /* ---- worker ---- */
@@ -64,6 +77,7 @@ struct fw_worker {
     SDL_Mutex *lock;
     SDL_Thread *th;
     SDL_AtomicInt quit;
+    source *src;  /* the live view, held off the device while the bench uses EP1; set before any job */
     fw_status st; /* guarded by lock */
     /* job input, written before the thread starts */
     int job;
@@ -339,9 +353,10 @@ static void m0_checks(fw_worker *w, k2_fx2 *f, const k2_fx2_cb *cb)
         set_check(w, C_SPIN2, CK_FAIL, "%lu -> %lu", (unsigned long)spin1, (unsigned long)spin2);
 }
 
-/* ---- M1 ---- */
+/* ---- M1 and M2: the clone renumerates ---- */
 
 enum { C1_STOCK, C1_RAMTEST, C1_LOAD, C1_REENUM, C1_DEVICE, C1_CONFIG, C1_OTHER, C1_STRINGS, C1_PEEK, C1_REPLUG };
+enum { C2_STOCK, C2_STOCK_EP1, C2_RAMTEST, C2_LOAD, C2_REENUM, C2_DESCS, C2_EP1, C2_BURST, C2_PEEK, C2_REPLUG };
 
 typedef struct {
     int dev_n, cfg_n, qual_n, other_n, str_n[6];
@@ -387,13 +402,16 @@ static int image_bcd(const k2_image *im)
     return -1;
 }
 
+/* Every fw-A image reports 0xA0nn (fw/common/desc.h); stock reports 0x0008 or 0x000A. */
+static int is_clone_bcd(unsigned bcd) { return (bcd >> 8) == 0xA0; }
+
 /* Waits for the device to come back on a new address with the clone's bcdDevice. */
 static k2_fx2 *wait_clone(fw_worker *w, const k2_fx2_info *old, unsigned bcd, k2_fx2_info *now, unsigned *ms)
 {
     Uint64 t0 = SDL_GetTicks();
     k2_fx2_info last = {0};
     int seen = 0;
-    while (!quitting(w) && SDL_GetTicks() - t0 < M1_REENUM_MS) {
+    while (!quitting(w) && SDL_GetTicks() - t0 < REENUM_MS) {
         k2_fx2_info in;
         k2_fx2 *f = k2_fx2_open(&in, NULL);
         if (f) {
@@ -409,10 +427,86 @@ static k2_fx2 *wait_clone(fw_worker *w, const k2_fx2_info *old, unsigned bcd, k2
         SDL_Delay(200);
     }
     if (seen)
-        wlog(w, "M1: last seen: bcdDevice 0x%04x, bus %u address %u", last.bcd_device, last.bus, last.address);
+        wlog(w, "clone: last seen: bcdDevice 0x%04x, bus %u address %u", last.bcd_device, last.bus, last.address);
     else
-        wlog(w, "M1: the device did not come back at all");
+        wlog(w, "clone: the device did not come back at all");
     return NULL;
+}
+
+/* Runs check idx while waiting for the clone. NULL (and the rest skipped) if it did not come back. */
+static k2_fx2 *clone_back(fw_worker *w, const k2_fx2_info *before, unsigned bcd, int idx)
+{
+    set_check(w, idx, CK_RUN, "waiting for it to come back");
+    wlog(w, "clone: waiting up to %u ms for 17cc:4712 with bcdDevice 0x%04x on a new address", REENUM_MS, bcd);
+    k2_fx2_info now;
+    unsigned ms = 0;
+    k2_fx2 *f = wait_clone(w, before, bcd, &now, &ms);
+    if (!f) {
+        set_check(w, idx, CK_FAIL, "not back as %x.%02x", bcd >> 8, bcd & 0xff);
+        skip_from(w, idx + 1);
+        return NULL;
+    }
+    set_check(w, idx, CK_PASS, "%x.%02x after %u ms", bcd >> 8, bcd & 0xff, ms);
+    wlog(w, "clone: back after %u ms as bcdDevice 0x%04x, bus %u address %u", ms, now.bcd_device, now.bus, now.address);
+    return f;
+}
+
+typedef struct {
+    int ok;
+    char note[48];
+} part;
+
+/* Compares the clone's descriptors with stock's, in four parts: device (apart
+ * from bcdDevice), config + qualifier, other-speed (apart from the 64-byte
+ * packets, fw/MILESTONES.md M1), strings 1-4 with a serial present. */
+static void compare_descs(fw_worker *w, k2_fx2 *f, const desc_set *stock, part p[4])
+{
+    static desc_set clone; /* one job at a time */
+    read_descs(w, f, &clone, "clone");
+    wlog_hex(w, "clone device", clone.dev, clone.dev_n);
+    wlog_hex(w, "clone config", clone.cfg, clone.cfg_n);
+    wlog_hex(w, "clone other-speed", clone.other, clone.other_n);
+
+    static const int bcd_at[] = {12, 13};
+    int at = clone.dev_n == 18 ? first_diff(stock->dev, stock->dev_n, clone.dev, clone.dev_n, bcd_at, 2) : 0;
+    p[0].ok = at < 0;
+    if (p[0].ok)
+        snprintf(p[0].note, sizeof p[0].note, "stock except bcdDevice");
+    else if (clone.dev_n < 0)
+        snprintf(p[0].note, sizeof p[0].note, "device read failed (%d)", clone.dev_n);
+    else
+        snprintf(p[0].note, sizeof p[0].note, "device differs at byte %d", at);
+
+    int c = first_diff(stock->cfg, stock->cfg_n, clone.cfg, clone.cfg_n, NULL, 0);
+    int q = first_diff(stock->qual, stock->qual_n, clone.qual, clone.qual_n, NULL, 0);
+    p[1].ok = clone.cfg_n > 0 && c < 0 && clone.qual_n > 0 && q < 0;
+    snprintf(p[1].note, sizeof p[1].note, p[1].ok ? "config + qualifier = stock"
+                                          : c >= 0 ? "config differs at byte %d"
+                                                   : "qualifier differs at byte %d",
+             c >= 0 ? c : q);
+
+    static const int mps_at[] = {22, 23, 29, 30};
+    int o = first_diff(stock->other, stock->other_n, clone.other, clone.other_n, mps_at, 4);
+    int mps_ok = clone.other_n == 32 && le16(clone.other + 22) == 64 && le16(clone.other + 29) == 64;
+    p[2].ok = o < 0 && mps_ok;
+    snprintf(p[2].note, sizeof p[2].note, p[2].ok ? "stock except 64 B packets"
+                                          : o >= 0 ? "other-speed differs at byte %d"
+                                                   : "other-speed packets not 64",
+             o);
+
+    int bad = -1;
+    for (int i = 0; i < 5 && bad < 0; i++)
+        if (clone.str_n[i] <= 0 || first_diff(stock->str[i], stock->str_n[i], clone.str[i], clone.str_n[i], NULL, 0) >= 0)
+            bad = i;
+    int serial_ok = clone.str_n[5] >= 2 && clone.str[5][1] == 3;
+    int serial_same = serial_ok && first_diff(stock->str[5], stock->str_n[5], clone.str[5], clone.str_n[5], NULL, 0) < 0;
+    p[3].ok = bad < 0 && serial_ok;
+    if (bad >= 0)
+        snprintf(p[3].note, sizeof p[3].note, "string %d differs", bad);
+    else if (!serial_ok)
+        snprintf(p[3].note, sizeof p[3].note, "serial string missing");
+    else
+        snprintf(p[3].note, sizeof p[3].note, serial_same ? "1-4 stock, serial stock" : "1-4 stock, serial placeholder");
 }
 
 static const char *req_name(const uint8_t *s)
@@ -426,11 +520,13 @@ static const char *req_name(const uint8_t *s)
     return s[1] < 13 ? std[s[1]] : "?";
 }
 
-/* Decodes M1's debug block (fw/m1/m1.c) into the log. */
-static void log_m1_block(fw_worker *w, const uint8_t *d)
+/* Decodes a clone's debug block into the log: M1's (fw/m1/m1.c) or, from M2
+ * on, fw/common/debug.h, which keeps M1's first 0x92 bytes and adds EP1. */
+static void log_dbg_block(fw_worker *w, const uint8_t *d)
 {
-    wlog(w, "M1 layout: boots %u, flags %02x (%s, %s), config %u, alt %u, %u setups, %u stalled, %u bus resets", d[4],
-         d[5], d[5] & 1 ? "high speed" : "full speed", d[5] & 2 ? "configured" : "not configured", d[6], d[7],
+    char tag[5] = {(char)d[0], (char)d[1], (char)d[2], (char)d[3], 0};
+    wlog(w, "%s layout: boots %u, flags %02x (%s, %s), config %u, alt %u, %u setups, %u stalled, %u bus resets", tag,
+         d[4], d[5], d[5] & 1 ? "high speed" : "full speed", d[5] & 2 ? "configured" : "not configured", d[6], d[7],
          le16(d + 8), le16(d + 10), d[12]);
     unsigned n = le16(d + 8) < 16 ? le16(d + 8) : 16, ring = d[13] & 15, mask = le16(d + 0x90);
     for (unsigned k = 0; k < n; k++) {
@@ -439,97 +535,294 @@ static void log_m1_block(fw_worker *w, const uint8_t *d)
         wlog(w, "  setup %02x %02x %02x %02x %02x %02x %02x %02x  %s%s", s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
              req_name(s), mask >> slot & 1 ? "  STALLED" : "");
     }
+    if (memcmp(d, "K2M", 3) || d[3] < '2' || d[3] > '9')
+        return;
+    unsigned cmds = le16(d + 0x92);
+    wlog(w, "%s EP1: %u commands, %u replies, AUTO_MSG io %02x analog %02x erp %02x", tag, cmds, le16(d + 0x94),
+         d[0x96], d[0x97], d[0x98]);
+    n = cmds < 8 ? cmds : 8;
+    ring = d[0x0E] & 7;
+    for (unsigned k = 0; k < n; k++) {
+        const uint8_t *e = d + 0x9A + ((ring + 8 - n + k) & 7) * 4;
+        wlog(w, "  ep1 cmd %02x, %u B: %02x %02x %02x", e[1], e[0], e[1], e[2], e[3]);
+    }
+}
+
+/* Peeks the debug block while the clone runs, into check idx: 0xA0 still
+ * answers, and the block says what the host did. 1 if the block is there and
+ * the host configured the device (the caller sets PASS). The release restarts
+ * the clone, which renumerates. */
+static int peek_clone(fw_worker *w, k2_fx2 *f, int idx, const char *magic, uint8_t d[DBG_LEN])
+{
+    set_check(w, idx, CK_RUN, NULL);
+    cb_ctx cc = {w, -1, -1};
+    k2_fx2_cb cb = {cb_log, NULL, &cc};
+    if (k2_fx2_peek(f, M0_ADDR, d, DBG_LEN, &cb) != K2_FX2_OK) {
+        set_check(w, idx, CK_FAIL, "peek failed (see log)");
+        return 0;
+    }
+    store_peek(w, d);
+    wlog(w, "clone: the peek restarted it, so it renumerates once more");
+    if (memcmp(d, magic, 4)) {
+        set_check(w, idx, CK_FAIL, "no %s magic", magic);
+        return 0;
+    }
+    log_dbg_block(w, d);
+    if (!(d[5] & 2)) {
+        set_check(w, idx, CK_FAIL, "NOT configured, %u setups", le16(d + 8));
+        return 0;
+    }
+    return 1;
 }
 
 static void m1_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, const desc_set *stock)
 {
-    static desc_set clone; /* one job at a time */
-    set_check(w, C1_REENUM, CK_RUN, "waiting for it to come back");
-    wlog(w, "M1: waiting up to %u ms for 17cc:4712 with bcdDevice 0x%04x on a new address", M1_REENUM_MS, bcd);
-    k2_fx2_info now;
-    unsigned ms = 0;
-    k2_fx2 *f = wait_clone(w, before, bcd, &now, &ms);
-    if (!f) {
-        set_check(w, C1_REENUM, CK_FAIL, "not back as %x.%02x", bcd >> 8, bcd & 0xff);
-        skip_from(w, C1_DEVICE);
+    k2_fx2 *f = clone_back(w, before, bcd, C1_REENUM);
+    if (!f)
+        return;
+    part p[4];
+    compare_descs(w, f, stock, p);
+    for (int i = 0; i < 4; i++)
+        set_check(w, C1_DEVICE + i, p[i].ok ? CK_PASS : CK_FAIL, "%s", p[i].note);
+    nap(w, 500);
+    uint8_t d[DBG_LEN];
+    if (peek_clone(w, f, C1_PEEK, "K2M1", d))
+        set_check(w, C1_PEEK, CK_PASS, "cfg %u alt %u, %u setups", d[6], d[7], le16(d + 8));
+    k2_fx2_close(f);
+}
+
+/* ---- M2: EP1, compared with stock ---- */
+
+/* Commands whose stock reply is fixed and which change nothing on stock v8
+ * (handlers read at 0x07FD..0x09EF, FIRMWARE_NOTES 4.2): 05 and 09 only set a
+ * reply length, 0a/0d/0e and everything from 0x10 take the default path. Step
+ * STEP_INFO is the reference for the back-to-back run. */
+typedef struct {
+    const char *what;
+    uint8_t a[4];
+    int an;
+    uint8_t b[4]; /* bn > 0: sent right after a, before reading, so two commands queue */
+    int bn;
+} ep1_step;
+
+static const ep1_step ep1_script[] = {
+    {"0b 00 00 00 AUTO_MSG off", {0x0b, 0, 0, 0}, 4, {0}, 0},
+    {"01 GET_DEVICE_INFO", {0x01}, 1, {0}, 0},
+    {"05 WRITE_IO", {0x05}, 1, {0}, 0},
+    {"09 AUDIO_PARAMS", {0x09}, 1, {0}, 0},
+    {"0a unused", {0x0a}, 1, {0}, 0},
+    {"0d unused", {0x0d}, 1, {0}, 0},
+    {"0e unused", {0x0e}, 1, {0}, 0},
+    {"10 past the table", {0x10}, 1, {0}, 0},
+    {"ff past the table", {0xff}, 1, {0}, 0},
+    {"01 + 05 queued", {0x01}, 1, {0x05}, 1},
+};
+#define EP1_STEPS ((int)(sizeof ep1_script / sizeof ep1_script[0]))
+#define STEP_INFO 1
+
+typedef struct {
+    int err; /* libusb error during the step, 0 if none */
+    int n;   /* reply packets (only the first EP1_MAXREP are kept) */
+    int len[EP1_MAXREP];
+    uint8_t b[EP1_MAXREP][64];
+} ep1_rec;
+
+typedef struct {
+    ep1_rec step[EP1_STEPS];
+    int drained;  /* packets read after the first AUTO_MSG off */
+    int stray;    /* unsolicited reports set aside during the steps */
+    int burst_ok; /* back-to-back 01 replies equal to step STEP_INFO's */
+    unsigned burst_ms;
+    int sent; /* commands sent, for the debug block's count */
+} ep1_run;
+
+/* Unsolicited reports (FIRMWARE_NOTES 4.2): never a reply to the script's commands. */
+static int is_report(uint8_t c) { return c == 0x02 || c == 0x03 || c == 0x04 || c == 0x06; }
+
+static int same_rec(const ep1_rec *a, const ep1_rec *b)
+{
+    if (a->err || b->err || a->n != b->n || a->n > EP1_MAXREP)
+        return 0;
+    for (int i = 0; i < a->n; i++)
+        if (a->len[i] != b->len[i] || memcmp(a->b[i], b->b[i], (size_t)a->len[i]))
+            return 0;
+    return 1;
+}
+
+static void describe(const ep1_rec *e, char *out, size_t cap)
+{
+    size_t k = 0;
+    out[0] = 0;
+    if (e->err) {
+        snprintf(out, cap, "libusb error %d", e->err);
         return;
     }
-    set_check(w, C1_REENUM, CK_PASS, "%x.%02x after %u ms", bcd >> 8, bcd & 0xff, ms);
-    wlog(w, "M1: back after %u ms as bcdDevice 0x%04x, bus %u address %u", ms, now.bcd_device, now.bus, now.address);
-    read_descs(w, f, &clone, "clone");
-    wlog_hex(w, "clone device", clone.dev, clone.dev_n);
-    wlog_hex(w, "clone config", clone.cfg, clone.cfg_n);
-    wlog_hex(w, "clone other-speed", clone.other, clone.other_n);
+    if (!e->n) {
+        snprintf(out, cap, "no reply");
+        return;
+    }
+    for (int i = 0; i < e->n && i < EP1_MAXREP && k + 8 < cap; i++) {
+        k += (size_t)snprintf(out + k, cap - k, "%s%d B:", i ? " | " : "", e->len[i]);
+        for (int j = 0; j < e->len[i] && k + 4 < cap; j++)
+            k += (size_t)snprintf(out + k, cap - k, " %02x", e->b[i][j]);
+    }
+    if (e->n > EP1_MAXREP && k + 16 < cap)
+        snprintf(out + k, cap - k, " (+%d more)", e->n - EP1_MAXREP);
+}
 
-    /* device: stock apart from bcdDevice */
-    static const int bcd_at[] = {12, 13};
-    int at = clone.dev_n == 18 ? first_diff(stock->dev, stock->dev_n, clone.dev, clone.dev_n, bcd_at, 2) : 0;
-    if (at < 0)
-        set_check(w, C1_DEVICE, CK_PASS, "stock except bcdDevice");
-    else
-        set_check(w, C1_DEVICE, CK_FAIL, clone.dev_n < 0 ? "read failed (%d)" : "differs at byte %d", clone.dev_n < 0 ? clone.dev_n : at);
+/* Plays ep1_script, then EP1_BURST back-to-back 01s, at the device through
+ * libkore2 (interface claimed; the live view must be held off it). Returns 0,
+ * or -1 if the device could not be opened. */
+static int ep1_session(fw_worker *w, const char *who, ep1_run *r)
+{
+    memset(r, 0, sizeof *r);
+    const char *err = NULL;
+    k2_dev *d = k2_open(1, &err);
+    if (!d) {
+        wlog(w, "%s EP1: %s", who, err ? err : "open failed");
+        return -1;
+    }
+    uint8_t buf[512];
+    /* stop the report stream first (the live view turned it on), and drain it */
+    static const uint8_t off[4] = {0x0b, 0, 0, 0};
+    k2_send(d, off, sizeof off);
+    r->sent++;
+    while (r->drained < 2000 && k2_recv(d, buf, sizeof buf, EP1_QUIET_MS) > 0)
+        r->drained++;
+    wlog(w, "%s EP1: AUTO_MSG off, then %d packets drained", who, r->drained);
 
-    /* config and qualifier: identical */
-    int c = first_diff(stock->cfg, stock->cfg_n, clone.cfg, clone.cfg_n, NULL, 0);
-    int q = first_diff(stock->qual, stock->qual_n, clone.qual, clone.qual_n, NULL, 0);
-    if (clone.cfg_n > 0 && c < 0 && clone.qual_n > 0 && q < 0)
-        set_check(w, C1_CONFIG, CK_PASS, "config + qualifier = stock");
-    else
-        set_check(w, C1_CONFIG, CK_FAIL, c >= 0 ? "config differs at byte %d" : "qualifier differs at byte %d", c >= 0 ? c : q);
-
-    /* other-speed: stock's, except the bulk packet size (64 where v8 says 512) */
-    static const int mps_at[] = {22, 23, 29, 30};
-    int o = first_diff(stock->other, stock->other_n, clone.other, clone.other_n, mps_at, 4);
-    int mps_ok = clone.other_n == 32 && le16(clone.other + 22) == 64 && le16(clone.other + 29) == 64;
-    if (o < 0 && mps_ok)
-        set_check(w, C1_OTHER, CK_PASS, "stock except 64 B packets");
-    else
-        set_check(w, C1_OTHER, CK_FAIL, o >= 0 ? "differs at byte %d" : "packet size not 64", o);
-
-    /* strings 0..4 identical; 5 (serial) present, contents not compared in the log */
-    int bad = -1;
-    for (int i = 0; i < 5 && bad < 0; i++)
-        if (clone.str_n[i] <= 0 || first_diff(stock->str[i], stock->str_n[i], clone.str[i], clone.str_n[i], NULL, 0) >= 0)
-            bad = i;
-    int serial_ok = clone.str_n[5] >= 2 && clone.str[5][1] == 3;
-    int serial_same = serial_ok && first_diff(stock->str[5], stock->str_n[5], clone.str[5], clone.str_n[5], NULL, 0) < 0;
-    if (bad >= 0)
-        set_check(w, C1_STRINGS, CK_FAIL, "string %d differs", bad);
-    else if (!serial_ok)
-        set_check(w, C1_STRINGS, CK_FAIL, "serial string missing");
-    else
-        set_check(w, C1_STRINGS, CK_PASS, serial_same ? "1-4 stock, serial stock" : "1-4 stock, serial placeholder");
-
-    /* 0xA0 still answers with the clone running, and the host configured it */
-    nap(w, 500);
-    set_check(w, C1_PEEK, CK_RUN, NULL);
-    uint8_t d[M1_DBG_LEN];
-    cb_ctx cc = {w, -1, -1};
-    k2_fx2_cb cb = {cb_log, NULL, &cc};
-    if (k2_fx2_peek(f, M0_ADDR, d, sizeof d, &cb) != K2_FX2_OK)
-        set_check(w, C1_PEEK, CK_FAIL, "peek failed (see log)");
-    else {
-        store_peek(w, d);
-        if (memcmp(d, "K2M1", 4))
-            set_check(w, C1_PEEK, CK_FAIL, "no K2M1 magic");
-        else {
-            log_m1_block(w, d);
-            if (d[5] & 2)
-                set_check(w, C1_PEEK, CK_PASS, "cfg %u alt %u, %u setups", d[6], d[7], le16(d + 8));
-            else
-                set_check(w, C1_PEEK, CK_FAIL, "NOT configured, %u setups", le16(d + 8));
+    for (int i = 0; i < EP1_STEPS && !quitting(w); i++) {
+        const ep1_step *s = &ep1_script[i];
+        ep1_rec *e = &r->step[i];
+        int rc = k2_send(d, s->a, (size_t)s->an);
+        r->sent++;
+        if (rc >= 0 && s->bn) {
+            rc = k2_send(d, s->b, (size_t)s->bn);
+            r->sent++;
         }
-        wlog(w, "M1: the peek restarted M1, so it renumerates once more");
+        if (rc < 0)
+            e->err = rc;
+        while (e->n < 8) { /* every packet until EP1_QUIET_MS of silence */
+            int n = k2_recv(d, buf, sizeof buf, EP1_QUIET_MS);
+            if (n < 0)
+                e->err = n;
+            if (n <= 0)
+                break;
+            if (is_report(buf[0])) {
+                r->stray++;
+                continue;
+            }
+            if (e->n < EP1_MAXREP) {
+                e->len[e->n] = n > 64 ? 64 : n;
+                memcpy(e->b[e->n], buf, (size_t)e->len[e->n]);
+            }
+            e->n++;
+        }
+        char line[FW_LOGW - 60];
+        describe(e, line, sizeof line);
+        wlog(w, "%s EP1 %-24s -> %s", who, s->what, line);
+    }
+
+    /* back to back: each 01 needs OUT re-armed and IN taken before the next */
+    const ep1_rec *ref = &r->step[STEP_INFO];
+    Uint64 t0 = SDL_GetTicks();
+    for (int i = 0; i < EP1_BURST && !quitting(w); i++) {
+        static const uint8_t info[1] = {0x01};
+        if (k2_send(d, info, 1) < 0)
+            break;
+        r->sent++;
+        int n;
+        do
+            n = k2_recv(d, buf, sizeof buf, 1000);
+        while (n > 0 && is_report(buf[0]));
+        if (ref->n == 1 && n == ref->len[0] && !memcmp(buf, ref->b[0], (size_t)n))
+            r->burst_ok++;
+    }
+    r->burst_ms = (unsigned)(SDL_GetTicks() - t0);
+    wlog(w, "%s EP1: %d of %d back-to-back 01 replies match, %u ms", who, r->burst_ok, EP1_BURST, r->burst_ms);
+    if (r->stray)
+        wlog(w, "%s EP1: %d unsolicited reports set aside", who, r->stray);
+    k2_close(d);
+    return 0;
+}
+
+/* Closes the live view's handle so the bench can claim the interface. */
+static int hold_source(fw_worker *w)
+{
+    if (!w->src)
+        return 1;
+    source_hold(w->src, 1);
+    for (int i = 0; i < 150 && !source_held(w->src); i++)
+        SDL_Delay(20);
+    int ok = source_held(w->src);
+    wlog(w, ok ? "live view paused while the bench uses EP1" : "the live view did not let go of the device within 3 s");
+    return ok;
+}
+
+static void release_source(fw_worker *w)
+{
+    if (w->src)
+        source_hold(w->src, 0);
+}
+
+static void m2_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, const desc_set *stock, const ep1_run *ref)
+{
+    static ep1_run clone; /* one job at a time */
+    k2_fx2 *f = clone_back(w, before, bcd, C2_REENUM);
+    if (!f)
+        return;
+    part p[4];
+    compare_descs(w, f, stock, p);
+    int bad = -1;
+    for (int i = 0; i < 4 && bad < 0; i++)
+        if (!p[i].ok)
+            bad = i;
+    if (bad < 0)
+        set_check(w, C2_DESCS, CK_PASS, "stock + the agreed bytes");
+    else
+        set_check(w, C2_DESCS, CK_FAIL, "%s", p[bad].note);
+
+    set_check(w, C2_EP1, CK_RUN, NULL);
+    if (ep1_session(w, "clone", &clone)) {
+        set_check(w, C2_EP1, CK_FAIL, "open failed (see log)");
+        set_check(w, C2_BURST, CK_SKIP, NULL);
+    } else {
+        int diff = -1;
+        for (int i = 0; i < EP1_STEPS && diff < 0; i++)
+            if (!same_rec(&ref->step[i], &clone.step[i]))
+                diff = i;
+        if (diff < 0)
+            set_check(w, C2_EP1, CK_PASS, "all %d steps = stock", EP1_STEPS);
+        else {
+            char a[FW_LOGW - 60], b[FW_LOGW - 60];
+            describe(&ref->step[diff], a, sizeof a);
+            describe(&clone.step[diff], b, sizeof b);
+            wlog(w, "M2: step \"%s\" differs: stock %s; clone %s", ep1_script[diff].what, a, b);
+            set_check(w, C2_EP1, CK_FAIL, "differs: %.30s", ep1_script[diff].what);
+        }
+        set_check(w, C2_BURST, clone.burst_ok == EP1_BURST ? CK_PASS : CK_FAIL, "%d of %d in %u ms", clone.burst_ok,
+                  EP1_BURST, clone.burst_ms);
+    }
+
+    nap(w, 300);
+    uint8_t d[DBG_LEN];
+    if (peek_clone(w, f, C2_PEEK, "K2M2", d)) {
+        unsigned cmds = le16(d + 0x92);
+        set_check(w, C2_PEEK, cmds >= (unsigned)clone.sent ? CK_PASS : CK_FAIL, "%u cmds, %u replies", cmds,
+                  le16(d + 0x94));
+        if (cmds < (unsigned)clone.sent)
+            wlog(w, "M2: the bench sent %d commands, the clone counted %u", clone.sent, cmds);
     }
     k2_fx2_close(f);
 }
 
 /* ---- load ---- */
 
-static void job_load(fw_worker *w)
+static void load_and_check(fw_worker *w)
 {
-    static k2_image im;     /* one job at a time */
+    static k2_image im; /* one job at a time */
     static desc_set stock;
+    static ep1_run stock_ep1;
     const fw_entry *e = &w->entry;
     static const char *const m0[] = {"RAM write test (256 B)", "Load + 16 KB verify", "Peek 1: magic K2M0",
                                      "Peek 1: boots = 1",      "Peek 1: counter > 0", "Peek 2: boots = 2",
@@ -538,8 +831,13 @@ static void job_load(fw_worker *w)
                                      "Comes back as the clone", "Device descriptor",     "Config + qualifier",
                                      "Other-speed config",      "Strings",               "Peek: K2M1, configured",
                                      "Replug: stock is back"};
+    static const char *const m2[] = {"Read stock descriptors", "Stock EP1 replies",     "RAM write test (256 B)",
+                                     "Load + 16 KB verify",    "Comes back as the clone", "Descriptors (as M1)",
+                                     "EP1 replies = stock",    "20x 01 back to back",   "Peek: K2M2, commands",
+                                     "Replug: stock is back"};
     static const char *const plain[] = {"RAM write test (256 B)", "Load + 16 KB verify", "Replug: stock is back"};
     int ri = 0, li = 1, replug = 2; /* check indices of the RAM test, the load and the replug */
+    int clone = e->test == FW_TEST_M1 || e->test == FW_TEST_M2;
     char title[sizeof w->st.title];
     snprintf(title, sizeof title, "%s: %s", e->name, fw_test_name(e->test));
     if (e->test == FW_TEST_M0) {
@@ -550,6 +848,11 @@ static void job_load(fw_worker *w)
         ri = C1_RAMTEST;
         li = C1_LOAD;
         replug = C1_REPLUG;
+    } else if (e->test == FW_TEST_M2) {
+        set_checks(w, title, m2, 10);
+        ri = C2_RAMTEST;
+        li = C2_LOAD;
+        replug = C2_REPLUG;
     } else
         set_checks(w, title, plain, 3);
 
@@ -561,9 +864,9 @@ static void job_load(fw_worker *w)
         skip_from(w, 1);
         return;
     }
-    int bcd = e->test == FW_TEST_M1 ? image_bcd(&im) : -1;
-    if (e->test == FW_TEST_M1 && bcd < 0) {
-        wlog(w, "M1: no KORE 2 device descriptor in the image");
+    int bcd = clone ? image_bcd(&im) : -1;
+    if (clone && bcd < 0) {
+        wlog(w, "no KORE 2 device descriptor in the image");
         set_check(w, 0, CK_FAIL, "image has no descriptor");
         skip_from(w, 1);
         return;
@@ -575,11 +878,11 @@ static void job_load(fw_worker *w)
         skip_from(w, 1);
         return;
     }
-    if (e->test == FW_TEST_M1) {
+    if (clone) {
         /* The reference must be stock: a clone still running would compare with itself. */
         set_check(w, C1_STOCK, CK_RUN, NULL);
-        if (before.bcd_device == (unsigned)bcd) {
-            wlog(w, "M1: the device already reports the clone's bcdDevice 0x%04x; replug it so stock runs", bcd);
+        if (is_clone_bcd(before.bcd_device)) {
+            wlog(w, "the device reports bcdDevice 0x%04x, a fw-A image; replug it so stock runs", before.bcd_device);
             set_check(w, C1_STOCK, CK_FAIL, "clone running: replug first");
             skip_from(w, 1);
             k2_fx2_close(f);
@@ -595,6 +898,18 @@ static void job_load(fw_worker *w)
         set_check(w, C1_STOCK, CK_PASS, "bcdDevice %x.%02x, %d B config", before.bcd_device >> 8,
                   before.bcd_device & 0xff, stock.cfg_n);
     }
+    if (e->test == FW_TEST_M2) {
+        set_check(w, C2_STOCK_EP1, CK_RUN, NULL);
+        const ep1_rec *info = &stock_ep1.step[STEP_INFO];
+        if (ep1_session(w, "stock", &stock_ep1) || info->err || info->n != 1 || info->len[0] != 15 ||
+            info->b[0][0] != 0x01) {
+            set_check(w, C2_STOCK_EP1, CK_FAIL, "no 01 reply (see log)");
+            skip_from(w, C2_STOCK_EP1 + 1);
+            k2_fx2_close(f);
+            return;
+        }
+        set_check(w, C2_STOCK_EP1, CK_PASS, "01: fw %u, %d steps", info->b[0][1] | info->b[0][2] << 8, EP1_STEPS);
+    }
     cb_ctx c = {w, ri, li};
     k2_fx2_cb cb = {cb_log, cb_progress, &c};
     set_check(w, ri, CK_RUN, NULL);
@@ -609,10 +924,13 @@ static void job_load(fw_worker *w)
         SDL_UnlockMutex(w->lock);
         if (e->test == FW_TEST_M0)
             m0_checks(w, f, &cb);
-        else if (e->test == FW_TEST_M1) {
+        else if (clone) {
             k2_fx2_close(f); /* the device is about to drop off the bus */
             f = NULL;
-            m1_checks(w, &before, (unsigned)bcd, &stock);
+            if (e->test == FW_TEST_M1)
+                m1_checks(w, &before, (unsigned)bcd, &stock);
+            else
+                m2_checks(w, &before, (unsigned)bcd, &stock, &stock_ep1);
         }
         arm_replug(w, replug);
         break;
@@ -639,9 +957,22 @@ static void job_load(fw_worker *w)
     k2_fx2_close(f);
 }
 
+/* M2's checks talk EP1, which needs the interface the live view holds. */
+static void job_load(fw_worker *w)
+{
+    int hold = w->entry.test == FW_TEST_M2;
+    if (hold)
+        hold_source(w); /* if it fails, the EP1 session's claim fails and says so */
+    load_and_check(w);
+    if (hold) {
+        release_source(w);
+        wlog(w, "live view resumed");
+    }
+}
+
 static void job_peek(fw_worker *w)
 {
-    uint8_t b[M1_DBG_LEN];
+    uint8_t b[DBG_LEN];
     wlog(w, "---- peek 0x%04x %d (hold, read, release: restarts the running firmware)", M0_ADDR, (int)sizeof b);
     k2_fx2 *f = open_dev(w, NULL);
     if (!f)
@@ -653,13 +984,13 @@ static void job_peek(fw_worker *w)
         SDL_LockMutex(w->lock);
         fw_test running = w->running;
         SDL_UnlockMutex(w->lock);
-        if (!memcmp(b, "K2M1", 4))
-            log_m1_block(w, b);
+        if (!memcmp(b, "K2M1", 4) || !memcmp(b, "K2M2", 4))
+            log_dbg_block(w, b);
         else if (running == FW_TEST_M0 || !memcmp(b, "K2M0", 4))
             wlog(w, "M0 layout: magic %s, boots %u, counter %lu", memcmp(b, "K2M0", 4) ? "MISSING" : "K2M0", b[4],
                  (unsigned long)le32(b + 8));
-        if (running == FW_TEST_M1)
-            wlog(w, "M1 restarts after the peek and renumerates");
+        if (running == FW_TEST_M1 || running == FW_TEST_M2)
+            wlog(w, "the clone restarts after the peek and renumerates");
     }
     k2_fx2_close(f);
 }
@@ -713,6 +1044,12 @@ static int start(fw_worker *w, int job, const fw_entry *e)
         return -1;
     }
     return 0;
+}
+
+void fw_set_source(fw_worker *w, source *s)
+{
+    if (w)
+        w->src = s;
 }
 
 int fw_start_load(fw_worker *w, const fw_entry *e) { return start(w, JOB_LOAD, e); }

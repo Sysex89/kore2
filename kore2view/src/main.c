@@ -106,6 +106,7 @@ int main(int argc, char **argv)
     else
         default_fw_dir(dir, sizeof dir);
     fw_worker *fw = fw_create();
+    fw_set_source(fw, src);
     static fwpanel fwp;
     static fw_status fws;
     fwpanel_init(&fwp, dir, !replay && fw);

@@ -10,6 +10,7 @@
 #ifndef FW_H
 #define FW_H
 
+#include "source.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -19,6 +20,7 @@ typedef enum {
     FW_TEST_NONE, /* load and verify only */
     FW_TEST_M0,   /* fw/m0: magic, boot counter, spin counter (fw/MILESTONES.md M0) */
     FW_TEST_M1,   /* fw/m1: renumerates; descriptors compared with stock's (M1) */
+    FW_TEST_M2,   /* fw/m2: as M1, plus EP1 replies compared with stock's (M2) */
 } fw_test;
 
 typedef struct {
@@ -74,6 +76,9 @@ void fw_destroy(fw_worker *w); /* waits for a running job: a load is never aband
 /* Start a job. 0 if started, -1 if a job is already running. */
 int fw_start_load(fw_worker *w, const fw_entry *e);
 int fw_start_peek(fw_worker *w);
+/* The live view, so M2's checks can hold it off the device while they claim
+ * the interface (source_hold). Call once, before any job. */
+void fw_set_source(fw_worker *w, source *s);
 void fw_get(fw_worker *w, fw_status *out);
 /* Called once a frame with the live input source's state; this is how the
  * "replug restores stock" check sees the device come back. */

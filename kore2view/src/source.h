@@ -31,5 +31,10 @@ int source_poll(source *s, timed_event *out, int max);
 /* Current state and a human-readable detail string (copied into detail, cap bytes). */
 src_state source_status(source *s, char *detail, int cap);
 void source_stop(source *s); /* joins the thread and frees s */
+/* Live only: on != 0 makes the thread close the device and leave it closed,
+ * so the firmware bench can claim the interface; 0 lets it reconnect. The
+ * close happens within about 200 ms; source_held() says when it has. */
+void source_hold(source *s, int on);
+int source_held(source *s); /* 1 when held and closed (always 1 when replaying) */
 
 #endif

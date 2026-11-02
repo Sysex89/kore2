@@ -12,6 +12,7 @@ struct source {
     SDL_Thread *thread;
     SDL_Mutex *lock;
     SDL_AtomicInt quit;
+    SDL_AtomicInt hold, held; /* live: the firmware bench wants the device; the device is closed */
     /* guarded by lock */
     timed_event q[QCAP];
     int head, count;
@@ -53,6 +54,7 @@ static void push(source *s, long ms, const k2_event *ev, int n)
 }
 
 static int quitting(source *s) { return SDL_GetAtomicInt(&s->quit) != 0; }
+static int holding(source *s) { return SDL_GetAtomicInt(&s->hold) != 0; }
 
 /* ---- live device ---- */
 
@@ -61,11 +63,20 @@ static int live_main(void *arg)
     source *s = arg;
     Uint64 t0 = SDL_GetTicks();
     while (!quitting(s)) {
+        if (holding(s)) {
+            if (!SDL_GetAtomicInt(&s->held)) {
+                set_status(s, SRC_WAITING, "paused: the firmware bench is using the device");
+                SDL_SetAtomicInt(&s->held, 1);
+            }
+            SDL_Delay(20);
+            continue;
+        }
+        SDL_SetAtomicInt(&s->held, 0);
         const char *err = NULL;
         k2_dev *d = k2_open(s->detach, &err);
         if (!d) {
             set_status(s, SRC_WAITING, "%s", err ? err : "open failed");
-            for (int i = 0; i < 10 && !quitting(s); i++)
+            for (int i = 0; i < 10 && !quitting(s) && !holding(s); i++)
                 SDL_Delay(100);
             continue;
         }
@@ -75,7 +86,7 @@ static int live_main(void *arg)
         uint8_t pkt[64], buf[512];
         k2_state_init(&st);
         k2_send(d, pkt, k2_cmd_auto_msg(pkt, 0xff, 2, 5));
-        while (!quitting(s)) {
+        while (!quitting(s) && !holding(s)) {
             long now = (long)(SDL_GetTicks() - t0);
             int w = k2_state_wait_ms(&st, now);
             /* short timeout so a due release and the quit flag are both noticed */
@@ -224,6 +235,14 @@ int source_poll(source *s, timed_event *out, int max)
     SDL_UnlockMutex(s->lock);
     return n;
 }
+
+void source_hold(source *s, int on)
+{
+    if (s)
+        SDL_SetAtomicInt(&s->hold, on != 0);
+}
+
+int source_held(source *s) { return !s || !s->live || SDL_GetAtomicInt(&s->held); }
 
 src_state source_status(source *s, char *detail, int cap)
 {

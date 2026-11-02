@@ -17,7 +17,7 @@ Everything known about the device was learned by reading NI's driver installers 
 | Protocol notes (`docs/`) | USB protocol, LED map, LCD and input reports largely understood |
 | `libkore2` | Decodes buttons, knobs, wheel and touch; pedals are passed through raw |
 | `kore2view` | Input mapping confirmed on the real unit; firmware test bench ran M0 on the unit |
-| `fw/` | First test image (M0) runs on the unit; M1 (USB enumeration) passes on the unit too |
+| `fw/` | First test image (M0) runs on the unit; M1 (USB enumeration) passes on the unit too; M2 (EP1 commands) built and tested offline, not yet run on the unit |
 
 **Safety.** The controller boots from a small EEPROM, and its panel runs on five PSoC chips. Nothing in this project writes either of them. Test firmware goes into the USB chip's RAM only, so **unplugging the controller always brings the original firmware back**.
 
@@ -75,6 +75,10 @@ M0 is a tiny program that does nothing but count. It proves that our own code ca
    - anything the controller itself did (lights, display) that looked odd.
 
 If anything shows **FAIL**, or the header turns red: click **SAVE LOG** first, then unplug the controller, wait 5 seconds, plug it back in, and send the same things. Nothing in this test can change the controller permanently.
+
+### Test firmware M2
+
+M2 is M1 plus the first part of the conversation with the computer: it answers "who are you" the way NI's firmware does. Same steps, but pick `m2.ihx`. The checks start by asking the NI firmware a few harmless questions (the picture of the controller may say "paused" for a moment), then load M2 and ask it the same questions. The controller disconnects for about 2 seconds and comes back with the panel dark, as with M1. Wait until every line except the last reads **PASS**. Then, in this order: unplug, wait 5 seconds, plug back in, press a button, wait for the last line to read **PASS**, and only then click **SAVE LOG** and send the file and a screenshot.
 
 ### Test firmware M1
 
