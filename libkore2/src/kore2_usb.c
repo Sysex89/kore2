@@ -46,6 +46,14 @@ fail:
     return NULL;
 }
 
+unsigned k2_bcd_device(k2_dev *d)
+{
+    struct libusb_device_descriptor dd;
+    if (libusb_get_device_descriptor(libusb_get_device(d->h), &dd) < 0)
+        return 0;
+    return dd.bcdDevice;
+}
+
 void k2_close(k2_dev *d)
 {
     if (!d) return;
