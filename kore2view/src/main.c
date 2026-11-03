@@ -17,6 +17,7 @@
 #include "layout.h"
 #include "source.h"
 #include "ui.h"
+#include "x11guard.h"
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -86,6 +87,7 @@ int main(int argc, char **argv)
         SDL_Quit();
         return 2;
     }
+    x11_guard_install(win); /* the bench makes input devices come and go */
     SDL_SetRenderLogicalPresentation(ren, CANVAS_W, CANVAS_H, SDL_LOGICAL_PRESENTATION_LETTERBOX);
     int vsync = SDL_SetRenderVSync(ren, 1);
 
