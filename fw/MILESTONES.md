@@ -36,7 +36,7 @@ Plan: a clean-room, stock-compatible firmware for the KORE 2's FX2LP, loaded int
 - **Risk.** A bad descriptor leaves a device the host cannot talk to except through `0xA0`; recovery is a replug.
 - **Result [measured, notes 10.9]:** every check passed from `kore2view`. The clone was back as `0xA001` after 2.9 s, at high speed, with descriptors equal to stock except the agreed bytes, configured with alt 1, 0 stalls in 23 SETUPs. The peek's hold and release worked while M1 ran, so reload without a replug should work (not tried). The log was saved before the replug, so that last criterion is still open; M0 showed a replug restores stock (10.8). Seen on the way: `snd-usb-caiaq` most likely binds to the clone and gives up after 1 s without an EP1 `01` reply, which M2 provides.
 
-## M2: EP1 core (built and tested offline, not yet run on the device)
+## M2: EP1 core (passed on the device 2026-11-03)
 
 - **Scope.** Poll EP1, dispatch on byte 0, echo the command into EP1 IN byte 0, zero the IN buffer before every command [read, 4.2]. Commands `01` (device info, 15 bytes), `05` and `0b` (1-byte acknowledgement; `0b` stores the three AUTO_MSG flags), `09` (no reply), anything else no reply.
 - **v8's dispatcher, read in full for this** [read, notes 10.10]: it does nothing while EP1 IN is busy or EP1 OUT is empty; the reply length starts at 0 and only `01` (15), `05`, `0b`, `0f` (1), the I2C commands and LED/LCD writes set one; a non-zero length is written to `EP1INBC`; `EP1OUTBC` is always written (re-armed). `09`, `0a`, `0d`, `0e` and everything from `0x10` change nothing and send nothing.
@@ -51,6 +51,7 @@ Plan: a clean-room, stock-compatible firmware for the KORE 2's FX2LP, loaded int
 - **Done when** on the unit: the clone's replies equal stock's for the whole script, the 20 back-to-back `01`s all come back, and the debug block counts the commands. Also expected, not checked by the bench: `snd-usb-caiaq` now binds to the clone (it gets its `01` reply), and kore2ctl / kore2_info work against it apart from input, which is M3.
 - **Not tested until the device runs it:** the real EP1 buffer handshake (BUSY bits, re-arming, data toggles after `SET_INTERFACE`), and whether a host that sends LED or LCD commands copes with silence.
 - **First run (2026-11-03, notes 10.11):** stock's half of the comparison ran and matched the reading of v8; M2 loaded and came back as `0xA002` in 2.1 s; then kore2view exited on an X11 error when the bench detached `snd-usb-caiaq` from the clone (which suggests caiaq had bound to it). Fixed in kore2view; to be run again.
+- **Result [measured, notes 10.12]:** the rerun passed every check, replug included. The clone was back as `0xA002` after 1.9 s; all 10 script steps were byte-identical to stock; 20 of 20 back-to-back `01`s in 10 ms; the debug block counted 36 commands. The 4 commands beyond the bench's 32 are `snd-usb-caiaq` probing the clone twice and finishing its setup (`01`, then AUTO_MSG `01 0a 05`), so caiaq accepts the clone. kore2ctl and kore2_info against the clone were not tried.
 
 ## M3: inputs (I2C reads only)
 

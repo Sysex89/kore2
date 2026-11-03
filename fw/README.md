@@ -14,11 +14,21 @@ Detail, acceptance tests, risks and open decisions for each milestone: [`MILESTO
 |---|---|---|
 | M0 | Loader (`kore2_load`) and a test image that only counts in RAM (`m0/m0.c`) | passed on the tester's unit (2026-11-01) |
 | M1 | USB enumeration: renumerates with stock's descriptors, answers EP0 (`m1/m1.c`, `common/`) | passed on the tester's unit (2026-11-02); replug not yet logged |
-| M2 | EP1 core: stock's dispatcher, cmds `01`, `05`, `09`, `0b` (`m2/m2.c`, `common/ep1.c`) | built and tested offline, not yet run on a device |
+| M2 | EP1 core: stock's dispatcher, cmds `01`, `05`, `09`, `0b` (`m2/m2.c`, `common/ep1.c`) | passed on the tester's unit (2026-11-03); `snd-usb-caiaq` binds to it |
 | M3 | Inputs: I2C master, read `0x24`/`0x23`/`0x27`, reports `04`/`02`/`03`, touch debounce | not started |
 | M4 | Outputs: LEDs `0c`, config `0f`, startup animation (first PSoC writes) | not started |
 | M5 | LCD on Port D / PC0..PC4, cmd `08` | not started |
 | M6 | MIDI UART, cmds `06`/`07` | not started |
+
+### Tested images
+
+Later milestones may change `common/`, and with it the images of milestones already tested. The tested image stays in git: check out the commit below and `make -C fw` rebuilds it. A commit that changes a tested image says so.
+
+| Image | Tested on the unit | Built from commit | Size | md5 of the `.ihx` |
+|---|---|---|---|---|
+| `m0.ihx` | 2026-11-01 | `18e5def` | | `f673bd8ab9cb3e4a6340f3a3926cabd6` |
+| `m1.ihx` | 2026-11-02 | `bc40814` | 2,258 B | `10807aad42502c0090ff57a5374b41e2` |
+| `m2.ihx` | 2026-11-03 | `3ffa103` | 2,727 B | `fad44b3add536880c1d0c5e4936565e6` |
 
 ## M0 run order (on the unit)
 
