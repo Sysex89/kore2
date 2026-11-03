@@ -50,6 +50,7 @@ Plan: a clean-room, stock-compatible firmware for the KORE 2's FX2LP, loaded int
 - **Conformance [in the bench, not a separate tool].** The planned conformance script is kore2view's M2 check: the same EP1 script (AUTO_MSG off, `01`, `05`, `09`, `0a`, `0d`, `0e`, `10`, `ff`, then `01` and `05` queued back to back) is played at stock before the load and at the clone after it, and every reply is compared byte for byte; then 20 `01`s back to back. Every command in it is a no-op on stock v8 (10.10).
 - **Done when** on the unit: the clone's replies equal stock's for the whole script, the 20 back-to-back `01`s all come back, and the debug block counts the commands. Also expected, not checked by the bench: `snd-usb-caiaq` now binds to the clone (it gets its `01` reply), and kore2ctl / kore2_info work against it apart from input, which is M3.
 - **Not tested until the device runs it:** the real EP1 buffer handshake (BUSY bits, re-arming, data toggles after `SET_INTERFACE`), and whether a host that sends LED or LCD commands copes with silence.
+- **First run (2026-11-03, notes 10.11):** stock's half of the comparison ran and matched the reading of v8; M2 loaded and came back as `0xA002` in 2.1 s; then kore2view exited on an X11 error when the bench detached `snd-usb-caiaq` from the clone (which suggests caiaq had bound to it). Fixed in kore2view; to be run again.
 
 ## M3: inputs (I2C reads only)
 

@@ -59,3 +59,4 @@ State as of tools 0.5.0 / libkore2 0.1.0. Everything measured so far came from *
 - E2: Only the tester's machine and unit have been used. Anything user-visible (permissions, udev, libusb versions) is tested only there.
 - E3: The device-side tools (`kore2_info`, `kore2_a0`, `kore2_i2c`) were compiled but never run by me; all results came from the tester's runs.
 - E4: The owner has no device of their own for now (the unit is the tester's), so every test above goes through the tester.
+- E5: Does `snd-usb-caiaq` bind to the M2 clone? Most likely yes (notes 10.11: its input device appeared and vanished, which crashed kore2view under X11). Device: `dmesg | grep -i -E 'caiaq|17cc'` after an M2 load.
