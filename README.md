@@ -17,7 +17,7 @@ Everything known about the device was learned by reading NI's driver installers 
 | Protocol notes (`docs/`) | USB protocol, LED map, LCD and input reports largely understood |
 | `libkore2` | Decodes buttons, knobs, wheel and touch; pedals are passed through raw |
 | `kore2view` | Input mapping confirmed on the real unit; firmware test bench ran M0 on the unit |
-| `fw/` | First test image (M0) runs on the unit; M1 (USB enumeration) passes on the unit too; M2 (EP1 commands) passes on the unit, and the Linux driver accepts it |
+| `fw/` | First test image (M0) runs on the unit; M1 (USB enumeration) passes on the unit too; M2 (EP1 commands) passes on the unit, and the Linux driver accepts it; M3 (buttons, knobs, wheel, pedals) built and tested offline, ready for the unit |
 
 **Safety.** The controller boots from a small EEPROM, and its panel runs on five PSoC chips. Nothing in this project writes either of them. Test firmware goes into the USB chip's RAM only, so **unplugging the controller always brings the original firmware back**.
 
@@ -75,6 +75,14 @@ M0 is a tiny program that does nothing but count. It proves that our own code ca
    - anything the controller itself did (lights, display) that looked odd.
 
 If anything shows **FAIL**, or the header turns red: click **SAVE LOG** first, then unplug the controller, wait 5 seconds, plug it back in, and send the same things. Nothing in this test can change the controller permanently.
+
+### Test firmware M3
+
+M3 is the first of our firmwares that reads the controls: buttons, knobs, touch, the wheel and the pedal jacks. Pull, then `make -C kore2view && make -C fw` as before, run `sudo ./kore2view --detach`, pick `m3.ihx` and click LOAD twice. **Do not touch the controller** until the bench asks: it first records how NI's firmware behaves at rest (about 10 seconds, the picture may say "paused"), loads M3, and records the same from M3. The controller disconnects twice for about 2 seconds, and the panel lights and display go dark as before. When the line "Controls on the clone" says **do: btn touch knob wheel**, and the picture of the controller is back:
+
+1. press any button, touch a knob, turn that knob a little, and turn the big wheel a few clicks. The picture should light the same things it does with NI's firmware; the line turns **PASS** once it has seen all four;
+2. then unplug, wait 5 seconds, plug back in, press a button, and wait for the last line to read **PASS**;
+3. click **SAVE LOG** and send the file and a screenshot. Say if any control lit the wrong thing or nothing at all.
 
 ### Test firmware M2
 

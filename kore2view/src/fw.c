@@ -15,13 +15,15 @@
 #define M0_WAIT_MS 1000
 #define M1_ID "KORE2-FW-A M1 USB enumeration"
 #define M2_ID "KORE2-FW-A M2 EP1 core"
+#define M3_ID "KORE2-FW-A M3 inputs"
 /* Debug block of the clones: M1's is 0x92 bytes (fw/m1/m1.c), fw/common/debug.h
  * (M2 on) adds EP1 up to 0xBA. Reading the longer one is harmless for M1. */
-#define DBG_LEN 0xBA
+#define DBG_LEN 0xD8 /* fw/common/debug.h with FWA_INPUTS (M3); M1's and M2's blocks are shorter */
 #define REENUM_MS 10000  /* a clone waits 1.5 s off the bus, then the host enumerates it */
 #define EP1_QUIET_MS 150 /* a reply comes within microseconds; this much silence means none */
 #define EP1_BURST 20
 #define EP1_MAXREP 4
+#define LISTEN_MS 5000 /* M3: reports at rest; stock sends 04 about every 1.0 s and 03 every 1.18 s (notes 10.6) */
 #define JOURNAL_MAX (4u << 20) /* a whole session is a few KB; this only stops a runaway */
 
 /* ---- catalog ---- */
@@ -54,6 +56,7 @@ int fw_scan(const char *dir, fw_entry *out, int max)
         e->test = k2_image_has(&im, M0_ID)   ? FW_TEST_M0
                   : k2_image_has(&im, M1_ID) ? FW_TEST_M1
                   : k2_image_has(&im, M2_ID) ? FW_TEST_M2
+                  : k2_image_has(&im, M3_ID) ? FW_TEST_M3
                                              : FW_TEST_NONE;
     }
     SDL_free(names);
@@ -66,6 +69,7 @@ const char *fw_test_name(fw_test t)
     return t == FW_TEST_M0   ? "M0 counter check"
            : t == FW_TEST_M1 ? "M1 enumeration check"
            : t == FW_TEST_M2 ? "M2 EP1 check"
+           : t == FW_TEST_M3 ? "M3 input check"
                              : "load + verify only";
 }
 
@@ -89,6 +93,9 @@ struct fw_worker {
     /* replug watch (UI thread via fw_observe_source, worker arms it), guarded by lock */
     int watch, saw_lost, replug_check;
     long base_events;
+    /* M3's controls watch: input of each kind from the clone, guarded by lock */
+    int ctl_watch, ctl_check, ctl_based, ctl_missing;
+    long ctl_base[5];
     /* every log line since start, timestamped, for fw_save_log; guarded by lock.
      * st.log keeps only the newest FW_LOG lines for the panel. */
     char *journal;
@@ -357,6 +364,8 @@ static void m0_checks(fw_worker *w, k2_fx2 *f, const k2_fx2_cb *cb)
 
 enum { C1_STOCK, C1_RAMTEST, C1_LOAD, C1_REENUM, C1_DEVICE, C1_CONFIG, C1_OTHER, C1_STRINGS, C1_PEEK, C1_REPLUG };
 enum { C2_STOCK, C2_STOCK_EP1, C2_RAMTEST, C2_LOAD, C2_REENUM, C2_DESCS, C2_EP1, C2_BURST, C2_PEEK, C2_REPLUG };
+enum { C3_STOCK, C3_STOCK_EP1, C3_RAMTEST, C3_LOAD, C3_REENUM, C3_DESCS, C3_EP1, C3_READS, C3_REST, C3_PEEK,
+       C3_CONTROLS, C3_REPLUG };
 
 typedef struct {
     int dev_n, cfg_n, qual_n, other_n, str_n[6];
@@ -546,6 +555,15 @@ static void log_dbg_block(fw_worker *w, const uint8_t *d)
         const uint8_t *e = d + 0x9A + ((ring + 8 - n + k) & 7) * 4;
         wlog(w, "  ep1 cmd %02x, %u B: %02x %02x %02x", e[1], e[0], e[1], e[2], e[3]);
     }
+    if (d[0x0F] < 3)
+        return;
+    wlog(w, "%s inputs: reports IO %u, analog %u, encoders %u; interrupts INT0 IO %u, INT0 analog %u, INT1 %u", tag,
+         le16(d + 0xBA), le16(d + 0xBC), le16(d + 0xBE), le16(d + 0xC0), le16(d + 0xC2), le16(d + 0xC4));
+    wlog(w, "%s inputs: I2C errors %u (last status %u); pins at boot %02x, now %02x (b0 PA0, b1 PA1, b3 PC3); "
+            "pending %02x; I2CTL %02x; IOE %02x; last report %02x",
+         tag, d[0xC6], d[0xC7], d[0xC8], d[0xC9], d[0xCA], d[0xCB], d[0xCC], d[0xCD]);
+    wlog(w, "%s inputs: IO block at boot %02x %02x %02x %02x %02x %02x %02x", tag, d[0xD0], d[0xD1], d[0xD2], d[0xD3],
+         d[0xD4], d[0xD5], d[0xD6]);
 }
 
 /* Peeks the debug block while the clone runs, into check idx: 0xA0 still
@@ -634,7 +652,28 @@ typedef struct {
     int burst_ok; /* back-to-back 01 replies equal to step STEP_INFO's */
     unsigned burst_ms;
     int sent; /* commands sent, for the debug block's count */
+    /* M3 only (with_inputs): commands 04, 03, 02 with AUTO_MSG off, then the
+     * reports heard in LISTEN_MS with AUTO_MSG 01 0a 05 (snd-usb-caiaq's) */
+    int with_inputs;
+    ep1_rec rd[3];
+    int heard[3], heard_badlen;
+    unsigned listen_ms;
 } ep1_run;
+
+/* M3's three blocks, in the order of the reads: report code, length, block bytes. */
+static const struct {
+    uint8_t code;
+    int len, block;
+    const char *what;
+} kinds[3] = {{0x04, 9, 7, "IO"}, {0x03, 33, 9, "analog"}, {0x02, 33, 16, "encoders"}};
+
+static int kind_of(uint8_t code)
+{
+    for (int k = 0; k < 3; k++)
+        if (kinds[k].code == code)
+            return k;
+    return -1;
+}
 
 /* Unsolicited reports (FIRMWARE_NOTES 4.2): never a reply to the script's commands. */
 static int is_report(uint8_t c) { return c == 0x02 || c == 0x03 || c == 0x04 || c == 0x06; }
@@ -673,9 +712,12 @@ static void describe(const ep1_rec *e, char *out, size_t cap)
 /* Plays ep1_script, then EP1_BURST back-to-back 01s, at the device through
  * libkore2 (interface claimed; the live view must be held off it). Returns 0,
  * or -1 if the device could not be opened. */
-static int ep1_session(fw_worker *w, const char *who, ep1_run *r)
+static void inputs_session(fw_worker *w, const char *who, k2_dev *d, ep1_run *r);
+
+static int ep1_session(fw_worker *w, const char *who, ep1_run *r, int with_inputs)
 {
     memset(r, 0, sizeof *r);
+    r->with_inputs = with_inputs;
     const char *err = NULL;
     k2_dev *d = k2_open(1, &err);
     if (!d) {
@@ -742,8 +784,66 @@ static int ep1_session(fw_worker *w, const char *who, ep1_run *r)
     wlog(w, "%s EP1: %d of %d back-to-back 01 replies match, %u ms", who, r->burst_ok, EP1_BURST, r->burst_ms);
     if (r->stray)
         wlog(w, "%s EP1: %d unsolicited reports set aside", who, r->stray);
+    if (with_inputs)
+        inputs_session(w, who, d, r);
     k2_close(d);
     return 0;
+}
+
+/* M3: the three block reads as commands (AUTO_MSG is still off), then the
+ * reports at rest. Stock and the clone get the same, so they compare. */
+static void inputs_session(fw_worker *w, const char *who, k2_dev *d, ep1_run *r)
+{
+    uint8_t buf[512];
+    for (int k = 0; k < 3 && !quitting(w); k++) {
+        ep1_rec *e = &r->rd[k];
+        uint8_t c = kinds[k].code;
+        int rc = k2_send(d, &c, 1);
+        r->sent++;
+        if (rc < 0)
+            e->err = rc;
+        while (e->n < 8) {
+            int n = k2_recv(d, buf, sizeof buf, EP1_QUIET_MS);
+            if (n < 0)
+                e->err = n;
+            if (n <= 0)
+                break;
+            if (buf[0] != c) {
+                r->stray++;
+                continue;
+            }
+            if (e->n < EP1_MAXREP) {
+                e->len[e->n] = n > 64 ? 64 : n;
+                memcpy(e->b[e->n], buf, (size_t)e->len[e->n]);
+            }
+            e->n++;
+        }
+        char line[FW_LOGW - 60];
+        describe(e, line, sizeof line);
+        wlog(w, "%s EP1 %02x read %-15s -> %s", who, c, kinds[k].what, line);
+    }
+    static const uint8_t on[4] = {0x0b, 0x01, 0x0a, 0x05}, off[4] = {0x0b, 0, 0, 0};
+    k2_send(d, on, sizeof on);
+    r->sent++;
+    Uint64 t0 = SDL_GetTicks(), t_end = t0 + LISTEN_MS;
+    for (Uint64 now = t0; now < t_end && !quitting(w); now = SDL_GetTicks()) {
+        int n = k2_recv(d, buf, sizeof buf, (unsigned)(t_end - now));
+        if (n <= 0)
+            break;
+        int k = kind_of(buf[0]);
+        if (k < 0)
+            continue; /* the 0b acknowledgement */
+        r->heard[k]++;
+        if (n != kinds[k].len)
+            r->heard_badlen++;
+    }
+    r->listen_ms = (unsigned)(SDL_GetTicks() - t0);
+    k2_send(d, off, sizeof off);
+    r->sent++;
+    while (k2_recv(d, buf, sizeof buf, EP1_QUIET_MS) > 0)
+        ;
+    wlog(w, "%s at rest, AUTO_MSG 01 0a 05 for %u ms: 04 x%d, 03 x%d, 02 x%d%s", who, r->listen_ms, r->heard[0],
+         r->heard[1], r->heard[2], r->heard_badlen ? ", SOME WITH THE WRONG LENGTH" : "");
 }
 
 /* Closes the live view's handle so the bench can claim the interface. */
@@ -783,7 +883,7 @@ static void m2_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, con
         set_check(w, C2_DESCS, CK_FAIL, "%s", p[bad].note);
 
     set_check(w, C2_EP1, CK_RUN, NULL);
-    if (ep1_session(w, "clone", &clone)) {
+    if (ep1_session(w, "clone", &clone, 0)) {
         set_check(w, C2_EP1, CK_FAIL, "open failed (see log)");
         set_check(w, C2_BURST, CK_SKIP, NULL);
     } else {
@@ -816,6 +916,138 @@ static void m2_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, con
     k2_fx2_close(f);
 }
 
+/* ---- M3: inputs, compared with stock ---- */
+
+/* The kinds the controls check waits for, as k2_event_type, with a short
+ * name for the panel (a note shows 29 characters) and a long one for the log. */
+static const struct {
+    int type;
+    const char *name, *longname;
+} ctl_kinds[4] = {{K2_EV_BUTTON, "btn", "button"}, {K2_EV_TOUCH, "touch", "touch"}, {K2_EV_KNOB, "knob", "knob"},
+                  {K2_EV_WHEEL, "wheel", "wheel"}};
+
+/* prefix, then the kinds in mask: short names for a note, long ones for the log */
+static void missing_note(const char *prefix, int mask, int longnames, char *out, size_t cap)
+{
+    size_t k = (size_t)snprintf(out, cap, "%s", prefix);
+    for (int i = 0; i < 4 && k < cap; i++)
+        if (mask >> i & 1)
+            k += (size_t)snprintf(out + k, cap - k, " %s", longnames ? ctl_kinds[i].longname : ctl_kinds[i].name);
+}
+
+/* Arms the controls check: input of every kind in ctl_kinds from the clone. */
+static void arm_controls(fw_worker *w, int idx)
+{
+    SDL_LockMutex(w->lock);
+    w->ctl_watch = 1;
+    w->ctl_check = idx;
+    w->ctl_based = 0;
+    w->ctl_missing = 0xF;
+    SDL_UnlockMutex(w->lock);
+    char note[48];
+    missing_note("do:", 0xF, 0, note, sizeof note);
+    set_check(w, idx, CK_RUN, "%s", note);
+    wlog(w, "M3: once the live view shows the clone, press a button, touch a knob, turn it, and turn the wheel");
+}
+
+/* 1 if reply rec a (stock) and b (clone) to a block read have the same
+ * length and both have a zero tail after the block (the dispatcher zeroes the
+ * buffer); *same says whether the block bytes are equal too. */
+static int same_shape(const ep1_rec *a, const ep1_rec *b, int k, int *same)
+{
+    *same = 0;
+    if (a->err || b->err || a->n != 1 || b->n != 1 || a->len[0] != kinds[k].len || b->len[0] != kinds[k].len)
+        return 0;
+    for (int i = 1 + kinds[k].block; i < kinds[k].len; i++)
+        if (a->b[0][i] || b->b[0][i])
+            return 0;
+    *same = !memcmp(a->b[0], b->b[0], (size_t)kinds[k].len);
+    return 1;
+}
+
+/* Heartbeat counts agree if the clone heard some and within a quarter (and one) of stock's. */
+static int near(int clone, int stock) { return clone > 0 && abs(clone - stock) <= 1 + stock / 4; }
+
+static void m3_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, const desc_set *stock, const ep1_run *ref)
+{
+    static ep1_run clone; /* one job at a time */
+    k2_fx2 *f = clone_back(w, before, bcd, C3_REENUM);
+    if (!f)
+        return;
+    part p[4];
+    compare_descs(w, f, stock, p);
+    int bad = -1;
+    for (int i = 0; i < 4 && bad < 0; i++)
+        if (!p[i].ok)
+            bad = i;
+    if (bad < 0)
+        set_check(w, C3_DESCS, CK_PASS, "stock + the agreed bytes");
+    else
+        set_check(w, C3_DESCS, CK_FAIL, "%s", p[bad].note);
+
+    set_check(w, C3_EP1, CK_RUN, NULL);
+    if (ep1_session(w, "clone", &clone, 1)) {
+        set_check(w, C3_EP1, CK_FAIL, "open failed (see log)");
+        set_check(w, C3_READS, CK_SKIP, NULL);
+        set_check(w, C3_REST, CK_SKIP, NULL);
+    } else {
+        int diff = -1;
+        for (int i = 0; i < EP1_STEPS && diff < 0; i++)
+            if (!same_rec(&ref->step[i], &clone.step[i]))
+                diff = i;
+        if (diff >= 0) {
+            char a[FW_LOGW - 60], b[FW_LOGW - 60];
+            describe(&ref->step[diff], a, sizeof a);
+            describe(&clone.step[diff], b, sizeof b);
+            wlog(w, "M3: step \"%s\" differs: stock %s; clone %s", ep1_script[diff].what, a, b);
+            set_check(w, C3_EP1, CK_FAIL, "differs: %.30s", ep1_script[diff].what);
+        } else if (clone.burst_ok != EP1_BURST)
+            set_check(w, C3_EP1, CK_FAIL, "%d of %d back-to-back 01s", clone.burst_ok, EP1_BURST);
+        else
+            set_check(w, C3_EP1, CK_PASS, "%d steps = stock, %d/%d 01s", EP1_STEPS, clone.burst_ok, EP1_BURST);
+
+        /* 04 must equal stock's: at rest the IO block is fixed (the wheel keeps its
+         * count). 03 and 02 must have stock's shape; the encoder bytes drift, and
+         * the analog ones do with a pedal plugged in. */
+        int shape_ok = 1, io_same = 0, same[3];
+        for (int k = 0; k < 3; k++) {
+            if (!same_shape(&ref->rd[k], &clone.rd[k], k, &same[k])) {
+                shape_ok = 0;
+                wlog(w, "M3: read %02x: not the shape stock has (%d B, a zero tail after %d bytes)", kinds[k].code,
+                     kinds[k].len, 1 + kinds[k].block);
+            }
+            if (!same[k] && k > 0)
+                wlog(w, "M3: read %02x: data differs from stock's (expected for %s)", kinds[k].code,
+                     k == 2 ? "the encoders" : "analog only with a pedal plugged in");
+        }
+        io_same = same[0];
+        if (!shape_ok)
+            set_check(w, C3_READS, CK_FAIL, "lengths or tails differ (log)");
+        else if (!io_same)
+            set_check(w, C3_READS, CK_FAIL, "04 differs: controls touched?");
+        else
+            set_check(w, C3_READS, CK_PASS, "04 = stock; 03, 02 shape ok");
+
+        int rest_ok = !clone.heard_badlen && near(clone.heard[0], ref->heard[0]) && near(clone.heard[1], ref->heard[1]);
+        set_check(w, C3_REST, rest_ok ? CK_PASS : CK_FAIL, "04 x%d (%d) 03 x%d (%d)%s", clone.heard[0], ref->heard[0],
+                  clone.heard[1], ref->heard[1], clone.heard_badlen ? " len!" : "");
+        if (!rest_ok)
+            wlog(w, "M3: at rest the clone sent 04 x%d, 03 x%d, 02 x%d; stock 04 x%d, 03 x%d, 02 x%d", clone.heard[0],
+                 clone.heard[1], clone.heard[2], ref->heard[0], ref->heard[1], ref->heard[2]);
+    }
+
+    nap(w, 300);
+    uint8_t d[DBG_LEN];
+    if (peek_clone(w, f, C3_PEEK, "K2M3", d)) {
+        unsigned irq = le16(d + 0xC0) + le16(d + 0xC2) + le16(d + 0xC4);
+        unsigned reps = le16(d + 0xBA) + le16(d + 0xBC) + le16(d + 0xBE);
+        int ok = d[0x0F] >= 3 && d[0xC6] == 0 && le16(d + 0xC0) > 0;
+        set_check(w, C3_PEEK, ok ? CK_PASS : CK_FAIL, "irq %u rep %u I2C err %u", irq, reps, d[0xC6]);
+    }
+    k2_fx2_close(f);
+    arm_controls(w, C3_CONTROLS);
+}
+
 /* ---- load ---- */
 
 static void load_and_check(fw_worker *w)
@@ -835,9 +1067,14 @@ static void load_and_check(fw_worker *w)
                                      "Load + 16 KB verify",    "Comes back as the clone", "Descriptors (as M1)",
                                      "EP1 replies = stock",    "20x 01 back to back",   "Peek: K2M2, commands",
                                      "Replug: stock is back"};
+    static const char *const m3[] = {"Read stock descriptors",  "Stock EP1 + inputs",     "RAM write test (256 B)",
+                                     "Load + 16 KB verify",     "Comes back as the clone", "Descriptors (as M1)",
+                                     "EP1 replies = stock",     "Reads 04 03 02 = stock",  "Reports at rest = stock",
+                                     "Peek: K2M3, inputs",      "Controls on the clone",   "Replug: stock is back"};
     static const char *const plain[] = {"RAM write test (256 B)", "Load + 16 KB verify", "Replug: stock is back"};
     int ri = 0, li = 1, replug = 2; /* check indices of the RAM test, the load and the replug */
-    int clone = e->test == FW_TEST_M1 || e->test == FW_TEST_M2;
+    int clone = e->test == FW_TEST_M1 || e->test == FW_TEST_M2 || e->test == FW_TEST_M3;
+    int ep1 = e->test == FW_TEST_M2 || e->test == FW_TEST_M3; /* compares EP1 with stock */
     char title[sizeof w->st.title];
     snprintf(title, sizeof title, "%s: %s", e->name, fw_test_name(e->test));
     if (e->test == FW_TEST_M0) {
@@ -853,6 +1090,11 @@ static void load_and_check(fw_worker *w)
         ri = C2_RAMTEST;
         li = C2_LOAD;
         replug = C2_REPLUG;
+    } else if (e->test == FW_TEST_M3) {
+        set_checks(w, title, m3, 12);
+        ri = C3_RAMTEST;
+        li = C3_LOAD;
+        replug = C3_REPLUG;
     } else
         set_checks(w, title, plain, 3);
 
@@ -898,17 +1140,22 @@ static void load_and_check(fw_worker *w)
         set_check(w, C1_STOCK, CK_PASS, "bcdDevice %x.%02x, %d B config", before.bcd_device >> 8,
                   before.bcd_device & 0xff, stock.cfg_n);
     }
-    if (e->test == FW_TEST_M2) {
+    if (ep1) {
         set_check(w, C2_STOCK_EP1, CK_RUN, NULL);
         const ep1_rec *info = &stock_ep1.step[STEP_INFO];
-        if (ep1_session(w, "stock", &stock_ep1) || info->err || info->n != 1 || info->len[0] != 15 ||
+        if (ep1_session(w, "stock", &stock_ep1, e->test == FW_TEST_M3) || info->err || info->n != 1 ||
+            info->len[0] != 15 ||
             info->b[0][0] != 0x01) {
             set_check(w, C2_STOCK_EP1, CK_FAIL, "no 01 reply (see log)");
             skip_from(w, C2_STOCK_EP1 + 1);
             k2_fx2_close(f);
             return;
         }
-        set_check(w, C2_STOCK_EP1, CK_PASS, "01: fw %u, %d steps", info->b[0][1] | info->b[0][2] << 8, EP1_STEPS);
+        if (e->test == FW_TEST_M3)
+            set_check(w, C3_STOCK_EP1, CK_PASS, "fw %u; 04 x%d 03 x%d in %u s", info->b[0][1] | info->b[0][2] << 8,
+                      stock_ep1.heard[0], stock_ep1.heard[1], stock_ep1.listen_ms / 1000);
+        else
+            set_check(w, C2_STOCK_EP1, CK_PASS, "01: fw %u, %d steps", info->b[0][1] | info->b[0][2] << 8, EP1_STEPS);
     }
     cb_ctx c = {w, ri, li};
     k2_fx2_cb cb = {cb_log, cb_progress, &c};
@@ -921,6 +1168,7 @@ static void load_and_check(fw_worker *w)
         w->st.dev = DEV_LOADED;
         SDL_strlcpy(w->st.dev_image, e->name, sizeof w->st.dev_image);
         w->running = e->test;
+        w->st.inputs = e->test == FW_TEST_M3;
         SDL_UnlockMutex(w->lock);
         if (e->test == FW_TEST_M0)
             m0_checks(w, f, &cb);
@@ -929,10 +1177,14 @@ static void load_and_check(fw_worker *w)
             f = NULL;
             if (e->test == FW_TEST_M1)
                 m1_checks(w, &before, (unsigned)bcd, &stock);
-            else
+            else if (e->test == FW_TEST_M2)
                 m2_checks(w, &before, (unsigned)bcd, &stock, &stock_ep1);
+            else
+                m3_checks(w, &before, (unsigned)bcd, &stock, &stock_ep1);
         }
         arm_replug(w, replug);
+        if (e->test == FW_TEST_M3)
+            set_check(w, replug, CK_RUN, "after the controls: replug");
         break;
     case K2_FX2_NOT_HELD:
         set_check(w, ri, CK_FAIL, "hold failed; nothing changed");
@@ -957,10 +1209,10 @@ static void load_and_check(fw_worker *w)
     k2_fx2_close(f);
 }
 
-/* M2's checks talk EP1, which needs the interface the live view holds. */
+/* M2's and M3's checks talk EP1, which needs the interface the live view holds. */
 static void job_load(fw_worker *w)
 {
-    int hold = w->entry.test == FW_TEST_M2;
+    int hold = w->entry.test == FW_TEST_M2 || w->entry.test == FW_TEST_M3;
     if (hold)
         hold_source(w); /* if it fails, the EP1 session's claim fails and says so */
     load_and_check(w);
@@ -984,12 +1236,12 @@ static void job_peek(fw_worker *w)
         SDL_LockMutex(w->lock);
         fw_test running = w->running;
         SDL_UnlockMutex(w->lock);
-        if (!memcmp(b, "K2M1", 4) || !memcmp(b, "K2M2", 4))
+        if (!memcmp(b, "K2M1", 4) || !memcmp(b, "K2M2", 4) || !memcmp(b, "K2M3", 4))
             log_dbg_block(w, b);
         else if (running == FW_TEST_M0 || !memcmp(b, "K2M0", 4))
             wlog(w, "M0 layout: magic %s, boots %u, counter %lu", memcmp(b, "K2M0", 4) ? "MISSING" : "K2M0", b[4],
                  (unsigned long)le32(b + 8));
-        if (running == FW_TEST_M1 || running == FW_TEST_M2)
+        if (running == FW_TEST_M1 || running == FW_TEST_M2 || running == FW_TEST_M3)
             wlog(w, "the clone restarts after the peek and renumerates");
     }
     k2_fx2_close(f);
@@ -1062,28 +1314,74 @@ void fw_get(fw_worker *w, fw_status *out)
     SDL_UnlockMutex(w->lock);
 }
 
-void fw_observe_source(fw_worker *w, int live, long n_events)
+void fw_observe_source(fw_worker *w, const fw_seen *s)
 {
-    int pass = -1;
+    int pass = -1, ctl = -1, ctl_state = CK_RUN, ctl_mask = 0;
+    int stock = s->live && s->bcd && !is_clone_bcd(s->bcd);
     SDL_LockMutex(w->lock);
+    if (w->ctl_watch && s->live && is_clone_bcd(s->bcd)) {
+        /* M3: count only what the clone sends after the check is armed */
+        if (!w->ctl_based) {
+            memcpy(w->ctl_base, s->kind, sizeof w->ctl_base);
+            w->ctl_based = 1;
+        }
+        int missing = 0;
+        for (int i = 0; i < 4; i++)
+            if (s->kind[ctl_kinds[i].type] <= w->ctl_base[ctl_kinds[i].type])
+                missing |= 1 << i;
+        if (missing != w->ctl_missing) {
+            w->ctl_missing = missing;
+            ctl = w->ctl_check;
+            ctl_mask = missing;
+            if (!missing) {
+                ctl_state = CK_PASS;
+                w->ctl_watch = 0;
+            }
+        }
+    } else if (w->ctl_watch && stock) {
+        /* stock is back before the clone showed every kind */
+        ctl = w->ctl_check;
+        ctl_state = CK_FAIL;
+        ctl_mask = w->ctl_missing;
+        w->ctl_watch = 0;
+    }
     if (w->watch) {
-        if (!live && !w->saw_lost) {
-            /* Nothing can report input while our image runs or the 8051 is held,
-             * so an event after the source lost the device means stock is back. */
+        if (!s->live && !w->saw_lost) {
+            /* The device left (a replug, or the image renumerating). Input from
+             * stock after that, by its bcdDevice, means stock is back; input from
+             * an image that reports it (M3 on) does not count. */
             w->saw_lost = 1;
-            w->base_events = n_events;
-        } else if (live && w->saw_lost && n_events > w->base_events) {
+            w->base_events = s->events;
+        } else if (stock && w->saw_lost && s->events > w->base_events) {
             w->watch = 0;
             w->st.dev = DEV_AS_PLUGGED;
+            w->st.inputs = 0;
             w->held_known = 0;
             w->running = FW_TEST_NONE;
             pass = w->replug_check;
-        }
+        } else if (s->live && is_clone_bcd(s->bcd))
+            w->base_events = s->events; /* the clone's own input moves the baseline */
     }
     SDL_UnlockMutex(w->lock);
+    if (ctl >= 0) {
+        char note[48], line[96];
+        if (ctl_state == CK_PASS) {
+            set_check(w, ctl, CK_PASS, "btn touch knob wheel seen");
+            wlog(w, "M3: the clone reported a button, a touch, a knob and the wheel");
+        } else if (ctl_state == CK_FAIL) {
+            missing_note("missing:", ctl_mask, 0, note, sizeof note);
+            missing_note("M3: stock came back before the clone reported:", ctl_mask, 1, line, sizeof line);
+            set_check(w, ctl, CK_FAIL, "%s", note);
+            wlog(w, "%s", line);
+        } else {
+            missing_note("do:", ctl_mask, 0, note, sizeof note);
+            set_check(w, ctl, CK_RUN, "%s", note);
+        }
+    }
     if (pass >= 0) {
         set_check(w, pass, CK_PASS, "inputs arrive again");
-        wlog(w, "replug: the device came back and reports input, so the stock firmware is running");
+        wlog(w, "replug: the device came back as bcdDevice 0x%04x and reports input, so the stock firmware is running",
+             s->bcd);
     }
 }
 

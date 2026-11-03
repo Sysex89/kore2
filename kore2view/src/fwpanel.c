@@ -307,7 +307,7 @@ void fwpanel_draw(SDL_Renderer *r, const fwpanel *p, const fw_status *s)
             textf(r, PX + 8, y + 34, C_LIT, "K2M0 boots %u counter %lu", k[4],
                   (unsigned long)k[8] | (unsigned long)k[9] << 8 | (unsigned long)k[10] << 16 |
                       (unsigned long)k[11] << 24);
-        else if (!memcmp(k, "K2M1", 4) || !memcmp(k, "K2M2", 4)) /* fw/m1/m1.c, fw/common/debug.h */
+        else if (!memcmp(k, "K2M", 3) && k[3] >= '1' && k[3] <= '9') /* fw/m1/m1.c, fw/common/debug.h */
             textf(r, PX + 8, y + 34, C_LIT, "K2M%c boots %u cfg %u alt %u %s", k[3], k[4], k[6], k[7],
                   k[5] & 1 ? "HS" : "FS");
     } else

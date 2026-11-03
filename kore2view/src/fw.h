@@ -21,6 +21,7 @@ typedef enum {
     FW_TEST_M0,   /* fw/m0: magic, boot counter, spin counter (fw/MILESTONES.md M0) */
     FW_TEST_M1,   /* fw/m1: renumerates; descriptors compared with stock's (M1) */
     FW_TEST_M2,   /* fw/m2: as M1, plus EP1 replies compared with stock's (M2) */
+    FW_TEST_M3,   /* fw/m3: as M2, plus input reads and reports compared with stock's, then the controls (M3) */
 } fw_test;
 
 typedef struct {
@@ -52,7 +53,7 @@ typedef enum {
 
 #define FW_LOG 64
 #define FW_LOGW 200
-#define FW_CHECKS 10
+#define FW_CHECKS 12
 
 typedef struct {
     int busy;
@@ -67,6 +68,7 @@ typedef struct {
     char dev_image[64];
     int have_peek;
     uint8_t peek[16];
+    int inputs; /* the image in RAM reports input (M3 on), so the live view should show it */
 } fw_status;
 
 typedef struct fw_worker fw_worker;
@@ -80,9 +82,16 @@ int fw_start_peek(fw_worker *w);
  * the interface (source_hold). Call once, before any job. */
 void fw_set_source(fw_worker *w, source *s);
 void fw_get(fw_worker *w, fw_status *out);
-/* Called once a frame with the live input source's state; this is how the
- * "replug restores stock" check sees the device come back. */
-void fw_observe_source(fw_worker *w, int live, long n_events);
+/* What the live view saw, once a frame. This is how the "replug restores
+ * stock" check sees stock come back (bcdDevice 0x0008 and input), and how
+ * M3's controls check sees the clone's input (its own bcdDevice). */
+typedef struct {
+    int live;     /* the source has a device open */
+    unsigned bcd; /* that device's bcdDevice, 0 if none */
+    long events;  /* events so far */
+    long kind[5]; /* events so far by k2_event_type */
+} fw_seen;
+void fw_observe_source(fw_worker *w, const fw_seen *s);
 /* Writes the device state, the current checklist and every log line since the
  * app started (the panel shows only the newest) to path. 0 on success,
  * otherwise -1 with the reason in err. */

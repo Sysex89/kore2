@@ -51,6 +51,8 @@ void ui_apply(ui_state *u, const timed_event *te)
 {
     const k2_event *e = &te->ev;
     u->n_events++;
+    if ((unsigned)e->type < 5)
+        u->n_kind[e->type]++;
     switch (e->type) {
     case K2_EV_BUTTON: {
         if (e->index < 0 || e->index > 23)

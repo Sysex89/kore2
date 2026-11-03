@@ -13,6 +13,7 @@ struct source {
     SDL_Mutex *lock;
     SDL_AtomicInt quit;
     SDL_AtomicInt hold, held; /* live: the firmware bench wants the device; the device is closed */
+    SDL_AtomicInt bcd;        /* live: bcdDevice of the open device, 0 while none is open */
     /* guarded by lock */
     timed_event q[QCAP];
     int head, count;
@@ -80,6 +81,7 @@ static int live_main(void *arg)
                 SDL_Delay(100);
             continue;
         }
+        SDL_SetAtomicInt(&s->bcd, (int)k2_bcd_device(d));
         set_status(s, SRC_LIVE, "device connected");
         k2_state st;
         k2_event ev[64];
@@ -101,6 +103,7 @@ static int live_main(void *arg)
             if (ne)
                 push(s, now, ev, ne);
         }
+        SDL_SetAtomicInt(&s->bcd, 0);
         k2_close(d);
     }
     return 0;
@@ -243,6 +246,8 @@ void source_hold(source *s, int on)
 }
 
 int source_held(source *s) { return !s || !s->live || SDL_GetAtomicInt(&s->held); }
+
+unsigned source_bcd(source *s) { return s && s->live ? (unsigned)SDL_GetAtomicInt(&s->bcd) : 0; }
 
 src_state source_status(source *s, char *detail, int cap)
 {

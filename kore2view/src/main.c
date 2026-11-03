@@ -146,10 +146,15 @@ int main(int argc, char **argv)
         opts.detail = detail;
         opts.header_warn = 0;
         if (fw) {
-            fw_observe_source(fw, opts.state == SRC_LIVE, ui.n_events);
+            fw_seen seen = {opts.state == SRC_LIVE, source_bcd(src), ui.n_events, {0}};
+            memcpy(seen.kind, ui.n_kind, sizeof seen.kind);
+            fw_observe_source(fw, &seen);
             fw_get(fw, &fws);
             /* the source still says "connected" while our image runs: say what is really going on */
-            if (fws.dev == DEV_LOADED) {
+            if (fws.dev == DEV_LOADED && fws.inputs) {
+                snprintf(detail, sizeof detail, "%s runs from RAM and reports input; replug for stock", fws.dev_image);
+                opts.header_warn = 1;
+            } else if (fws.dev == DEV_LOADED) {
                 snprintf(detail, sizeof detail, "%s runs from RAM: no input expected; replug for stock", fws.dev_image);
                 opts.header_warn = 1;
             } else if (fws.dev == DEV_HELD) {

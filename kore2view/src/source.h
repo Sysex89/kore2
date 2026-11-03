@@ -36,5 +36,8 @@ void source_stop(source *s); /* joins the thread and frees s */
  * close happens within about 200 ms; source_held() says when it has. */
 void source_hold(source *s, int on);
 int source_held(source *s); /* 1 when held and closed (always 1 when replaying) */
+/* Live only: bcdDevice of the device the source has open, 0 if none (or
+ * replaying). 0x0008 is stock v8; 0xA0xx a fw-A image (the firmware bench). */
+unsigned source_bcd(source *s);
 
 #endif

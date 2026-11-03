@@ -28,6 +28,7 @@ typedef struct {
     uint8_t have_analog, seen_foot;
     /* counters for the header */
     long n_events, n_unmapped;
+    long n_kind[5]; /* events by k2_event_type (knob, button, touch, wheel, analog) */
     /* log ring, newest last */
     struct {
         char text[LOG_LEN];
