@@ -25,10 +25,14 @@ COMMON_H = common/fx2regs.h common/usb.h common/desc.h
 # tested image stays as it was.
 COMMON2 = $(COMMON) common/ep1.c common/debug.c
 COMMON2_H = $(COMMON_H) common/ep1.h common/debug.h
+# From M3 on: I2C reads and the input reports, switched on in ep1.c and
+# debug.c by FWA_INPUTS, so M2's image does not change.
+COMMON3 = $(COMMON2) common/i2c.c common/inputs.c
+COMMON3_H = $(COMMON2_H) common/i2c.h common/inputs.h
 
-all: build/m0.ihx build/m1.ihx build/m2.ihx
+all: build/m0.ihx build/m1.ihx build/m2.ihx build/m3.ihx
 
-build build/m1 build/m2:
+build build/m1 build/m2 build/m3:
 	mkdir -p $@
 
 build/m0.ihx: m0/m0.c | build
@@ -55,6 +59,16 @@ build/m2.ihx: $(M2_REL)
 	$(SDCC) $(M2_FLAGS) -o build/m2/m2.ihx $(M2_REL)
 	cp build/m2/m2.ihx $@
 
+M3_FLAGS = $(SDFLAGS) -DFWA_BCD=0xA003 -DFWA_INPUTS
+M3_REL = build/m3/m3.rel $(patsubst common/%.c,build/m3/%.rel,$(COMMON3))
+build/m3/%.rel: m3/%.c $(COMMON3_H) | build/m3
+	$(SDCC) $(M3_FLAGS) -Icommon -c -o $@ $<
+build/m3/%.rel: common/%.c $(COMMON3_H) | build/m3
+	$(SDCC) $(M3_FLAGS) -Icommon -c -o $@ $<
+build/m3.ihx: $(M3_REL)
+	$(SDCC) $(M3_FLAGS) -o build/m3/m3.ihx $(M3_REL)
+	cp build/m3/m3.ihx $@
+
 # Host tests: the EP0 code under gcc against a mock register file.
 build/test_usb: tests/test_usb.c common/usb.c common/desc.c $(COMMON_H) | build
 	$(CC) $(CFLAGS) -DFX2_HOST_TEST -Icommon -o $@ tests/test_usb.c common/usb.c common/desc.c
@@ -62,14 +76,21 @@ build/test_usb: tests/test_usb.c common/usb.c common/desc.c $(COMMON_H) | build
 build/test_ep1: tests/test_ep1.c common/ep1.c common/ep1.h common/fx2regs.h | build
 	$(CC) $(CFLAGS) -DFX2_HOST_TEST -Icommon -o $@ tests/test_ep1.c common/ep1.c
 
-test: build/test_usb build/test_ep1
+# M3's input path: i2c.c against a model of the I2C controller, inputs.c, and
+# ep1.c with FWA_INPUTS.
+build/test_inputs: tests/test_inputs.c common/i2c.c common/inputs.c common/ep1.c $(COMMON3_H) | build
+	$(CC) $(CFLAGS) -DFX2_HOST_TEST -DFWA_INPUTS -Icommon -o $@ tests/test_inputs.c common/i2c.c common/inputs.c common/ep1.c
+
+test: build/test_usb build/test_ep1 build/test_inputs
 	./build/test_usb
 	./build/test_ep1
+	./build/test_inputs
 
 # The real images in SDCC's 8051 simulator (needs s51 from the sdcc package).
-sim: build/m1.ihx build/m2.ihx
+sim: build/m1.ihx build/m2.ihx build/m3.ihx
 	python3 -I tests/sim_m1.py build/m1.ihx build/m1/m1.rst
 	python3 -I tests/sim_m2.py build/m2.ihx build/m2/m2.rst
+	python3 -I tests/sim_m3.py build/m3.ihx build/m3
 
 clean:
 	rm -rf build

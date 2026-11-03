@@ -24,6 +24,22 @@
  *           the packet's first 3 bytes (fw/common/ep1.h); reply lengths are
  *           not kept, the bench knows them from what it received
  *
+ * From M3 on (FWA_INPUTS; layout version 3, the block grows to 0xD8):
+ *   0x3EBA  reports sent (u16 LE each): IO (04), analog (03), encoders (02),
+ *           unsolicited and as replies to commands 04, 03, 02
+ *   0x3EC0  interrupts (u16 LE each): INT0 with PC3 high (IO), INT0 with PC3
+ *           low (analog), INT1 (encoders)
+ *   0x3EC6  I2C reads that failed; 0x3EC7 the last read's status (0 ok, 2
+ *           NACK, 3 bus error)
+ *   0x3EC8  pins at inputs_init: b0 PA0 (INT0#), b1 PA1 (INT1#), b3 PC3
+ *   0x3EC9  the same pins now
+ *   0x3ECA  pending report flags (b0 IO, b1 analog, b2 encoders)
+ *   0x3ECB  I2CTL (b0 400 kHz)
+ *   0x3ECC  IOE (b0 PE0, b7 PE7)
+ *   0x3ECD  command byte of the last report sent
+ *   0x3ECE  0, 0
+ *   0x3ED0  the IO block read at boot (7 bytes), then 0
+ *
  * 0x00..0x91 is M1's layout apart from byte 0x0E and the version, so the
  * bench decodes the common part once.
  */
@@ -33,12 +49,19 @@
 #include <stdint.h>
 
 #define DEBUG_ADDR 0x3E00
+#ifdef FWA_INPUTS
+#define DEBUG_LEN 0xD8
+#else
 #define DEBUG_LEN 0xBA
+#endif
 
 /* Keeps boots across restarts (when the magic matches), clears the rest. */
 void debug_boot(char milestone);
 void debug_setup(void); /* after usb_poll() handled a SETUP */
 void debug_ep1(void);   /* after ep1_poll() handled a command */
 void debug_state(void); /* once a main-loop pass: config, alt, flags, resets */
+#ifdef FWA_INPUTS
+void debug_inputs_boot(void); /* after inputs_init() */
+#endif
 
 #endif

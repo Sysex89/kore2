@@ -12,11 +12,12 @@
 void ep1_init(void);
 
 /* Handles at most one command, and only when both EP1 buffers are free (the
- * previous reply was taken, a command is waiting). Returns 1 if it did. */
+ * previous reply was taken, a command is waiting). Returns 1 if it did. With
+ * FWA_INPUTS (M3 on) it may send an input report instead and return 2. */
 uint8_t ep1_poll(void);
 
 /* AUTO_MSG (0b): which unsolicited reports the host allows (IO, analog,
- * encoders). Stored as stock does; nothing sends reports before M3. */
+ * encoders). Stored as stock does; M2 sends no reports, M3 on does. */
 extern uint8_t ep1_auto_io, ep1_auto_analog, ep1_auto_erp;
 
 /* The command ep1_poll just handled, for the debug block: the OUT byte count,

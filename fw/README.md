@@ -4,9 +4,9 @@ Plan `fw-A`: a stock-compatible clone (same caiaq EP1 protocol, so `libkore2` an
 
 Build: `make -C fw` (needs SDCC: `sudo dnf install sdcc` / `sudo apt install sdcc`; Fedora installs the tools as `sdcc-sdcc` and the Makefile finds either name). Images land in `fw/build/*.ihx`.
 
-Tests without a device: `make -C fw test` (the USB and EP1 code under gcc against a mock register file) and `make -C fw sim` (the real M1 and M2 images in SDCC's 8051 simulator, `s51`).
+Tests without a device: `make -C fw test` (the USB and EP1 code under gcc against a mock register file) and `make -C fw sim` (the real M1, M2 and M3 images in SDCC's 8051 simulator, `s51`).
 
-Layout: `common/` is shared by the images from M1 on (registers, USB/EP0, descriptors, delays; from M2 on also EP1 and the debug block); `m0/`, `m1/`, `m2/` are the images; `tests/` the host and simulator tests. Each clone image reports `bcdDevice` `0xA000` + its milestone.
+Layout: `common/` is shared by the images from M1 on (registers, USB/EP0, descriptors, delays; from M2 on also EP1 and the debug block; from M3 on I2C reads and the inputs, switched on by `FWA_INPUTS`); `m0/` to `m3/` are the images; `tests/` the host and simulator tests. Each clone image reports `bcdDevice` `0xA000` + its milestone.
 
 Detail, acceptance tests, risks and open decisions for each milestone: [`MILESTONES.md`](MILESTONES.md).
 
@@ -15,7 +15,7 @@ Detail, acceptance tests, risks and open decisions for each milestone: [`MILESTO
 | M0 | Loader (`kore2_load`) and a test image that only counts in RAM (`m0/m0.c`) | passed on the tester's unit (2026-11-01) |
 | M1 | USB enumeration: renumerates with stock's descriptors, answers EP0 (`m1/m1.c`, `common/`) | passed on the tester's unit (2026-11-02); replug not yet logged |
 | M2 | EP1 core: stock's dispatcher, cmds `01`, `05`, `09`, `0b` (`m2/m2.c`, `common/ep1.c`) | passed on the tester's unit (2026-11-03); `snd-usb-caiaq` binds to it |
-| M3 | Inputs: I2C master, read `0x24`/`0x23`/`0x27`, reports `04`/`02`/`03`, touch debounce | not started |
+| M3 | Inputs: I2C reads of `0x24`/`0x23`/`0x27`, reports `04`/`02`/`03`, commands `02`..`04` (`m3/m3.c`, `common/i2c.c`, `common/inputs.c`) | built and tested offline, not yet run on a device |
 | M4 | Outputs: LEDs `0c`, config `0f`, startup animation (first PSoC writes) | not started |
 | M5 | LCD on Port D / PC0..PC4, cmd `08` | not started |
 | M6 | MIDI UART, cmds `06`/`07` | not started |
@@ -45,3 +45,8 @@ M0 touches no port and no peripheral. SDCC's startup code contains a write to SF
 ## M2 run order (on the unit)
 
 `kore2view --detach`, pick `m2.ihx`, LOAD twice. Before the load the bench pauses the live view and plays a short EP1 script at the stock firmware (all no-ops on v8), then loads, waits for `bcdDevice a0.02`, plays the same script at the clone and compares every reply; then 20 `01`s back to back, then a peek. The panel stays dark (no input before M3). By hand: `kore2_load load build/m2.ihx --yes-load-ram`, then `kore2_info --detach` (expect the same 15-byte `01` reply as stock), `kore2_load peek 0x3e00 186`, replug.
+
+## M3 run order (on the unit)
+
+`kore2view --detach`, pick `m3.ihx`, LOAD twice, and do not touch the controls until the bench asks. Before the load it plays M2's EP1 script at stock, reads stock's three input blocks and listens to its reports at rest for 5 s. Then it loads, waits for `bcdDevice a0.03`, does the same at the clone and compares, and peeks the debug block (which restarts the clone). Once the live view shows the clone, press a button, touch and turn a knob, and turn the wheel; the panel should light as it does under stock. Then replug and press a button. By hand: `kore2_load load build/m3.ihx --yes-load-ram`, `kore2ctl record` (expect `04` about every second at rest), `kore2_load peek 0x3e00 216`, replug.
+

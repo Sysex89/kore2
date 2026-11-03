@@ -93,4 +93,70 @@ void host_ep0_arm(uint8_t n); /* the tests capture each EP0 IN packet here */
 #define EP1INBUF FX2_XBUF(0xE7C0)  /* 64 bytes */
 #define EP1_SIZE 64
 
+/* ---- I2C controller (M3 on). Only the I2C code touches it, through these
+ * accessors: the host build replaces them with a model of the controller,
+ * since a plain array cannot answer a byte read. ---- */
+#define I2CS FX2_XREG(0xE678)
+#define I2DAT FX2_XREG(0xE679)
+#define I2CTL FX2_XREG(0xE67A)  /* b0 400 kHz; stock never writes it */
+#define I2CS_START 0x80
+#define I2CS_STOP 0x40          /* reads 1 until the STOP condition is on the bus */
+#define I2CS_LASTRD 0x20        /* the next byte read is the last: the master NACKs it */
+#define I2CS_BERR 0x04          /* bus error */
+#define I2CS_ACK 0x02           /* the slave acknowledged the last byte written */
+#define I2CS_DONE 0x01          /* the last byte transfer finished */
+#ifdef FX2_HOST_TEST
+uint8_t host_i2cs_get(void);
+void host_i2cs_set(uint8_t v);
+uint8_t host_i2dat_get(void);
+void host_i2dat_set(uint8_t v);
+#define I2CS_GET() host_i2cs_get()
+#define I2CS_SET(v) host_i2cs_set(v)
+#define I2DAT_GET() host_i2dat_get()
+#define I2DAT_SET(v) host_i2dat_set(v)
+#else
+#define I2CS_GET() (I2CS)
+#define I2CS_SET(v) (I2CS = (v))
+#define I2DAT_GET() (I2DAT)
+#define I2DAT_SET(v) (I2DAT = (v))
+#endif
+
+/* ---- ports and interrupt pins (M3 on) ---- */
+#define PORTACFG FX2_XREG(0xE670)  /* b0 PA0 is INT0#, b1 PA1 is INT1# */
+#define INTSETUP FX2_XREG(0xE668)  /* autovectoring of INT2/INT4; stock writes 0 */
+
+/* SFRs. The host build keeps them in fx2_sfr[], indexed by SFR address. */
+#ifdef FX2_HOST_TEST
+extern uint8_t fx2_sfr[256];
+#define IOA (fx2_sfr[0x80])
+#define TCON (fx2_sfr[0x88])
+#define IOC (fx2_sfr[0xA0])
+#define IE (fx2_sfr[0xA8])
+#define IOE (fx2_sfr[0xB1])
+#define OEA (fx2_sfr[0xB2])
+#define OEB (fx2_sfr[0xB3])
+#define OEC (fx2_sfr[0xB4])
+#define OED (fx2_sfr[0xB5])
+#define OEE (fx2_sfr[0xB6])
+#define __interrupt(n)
+#else
+__sfr __at(0x80) IOA;
+__sfr __at(0x88) TCON;
+__sfr __at(0xA0) IOC;
+__sfr __at(0xA8) IE;
+__sfr __at(0xB1) IOE;
+__sfr __at(0xB2) OEA;
+__sfr __at(0xB3) OEB;
+__sfr __at(0xB4) OEC;
+__sfr __at(0xB5) OED;
+__sfr __at(0xB6) OEE;
+#endif
+#define TCON_IT0 0x01  /* INT0 on the falling edge */
+#define TCON_IE0 0x02  /* INT0 seen (hardware clears it when the ISR is entered) */
+#define TCON_IT1 0x04
+#define TCON_IE1 0x08
+#define IE_EX0 0x01
+#define IE_EX1 0x04
+#define IE_EA 0x80
+
 #endif

@@ -2,6 +2,12 @@
 #include "ep1.h"
 #include "fx2regs.h"
 #include "usb.h"
+#ifdef FWA_INPUTS
+#include "inputs.h"
+#define DEBUG_VERSION 3
+#else
+#define DEBUG_VERSION 2
+#endif
 
 struct fwa_debug {
     uint8_t magic[4];
@@ -15,6 +21,13 @@ struct fwa_debug {
     uint16_t ep1_cmds, ep1_replies;
     uint8_t auto_io, auto_analog, auto_erp, zero;
     uint8_t ep1_trace[8][4];
+#ifdef FWA_INPUTS
+    uint16_t reports[3];
+    uint16_t int0_io, int0_analog, int1;
+    uint8_t i2c_errors, i2c_last;
+    uint8_t boot_pins, pins, pending, i2ctl, ioe, last_report, zero2[2];
+    uint8_t boot_io[8];
+#endif
 };
 
 /* SDCC lays structs out without padding, so the offsets in debug.h hold. */
@@ -44,7 +57,7 @@ void debug_boot(char milestone)
     dbg.resets = 0;
     dbg.ring = 0;
     dbg.ep1_ring = 0;
-    dbg.version = 2;
+    dbg.version = DEBUG_VERSION;
     for (i = 0; i < 16; i++)
         for (j = 0; j < 8; j++)
             dbg.trace[i][j] = 0;
@@ -58,7 +71,28 @@ void debug_boot(char milestone)
     for (i = 0; i < 8; i++)
         for (j = 0; j < 4; j++)
             dbg.ep1_trace[i][j] = 0;
+#ifdef FWA_INPUTS
+    for (i = 0; i < 3; i++)
+        dbg.reports[i] = 0;
+    dbg.int0_io = dbg.int0_analog = dbg.int1 = 0;
+    dbg.i2c_errors = dbg.i2c_last = 0;
+    dbg.boot_pins = dbg.pins = dbg.pending = dbg.i2ctl = dbg.ioe = dbg.last_report = 0;
+    dbg.zero2[0] = dbg.zero2[1] = 0;
+    for (i = 0; i < 8; i++)
+        dbg.boot_io[i] = 0;
+#endif
 }
+
+#ifdef FWA_INPUTS
+/* After inputs_init: what it found. */
+void debug_inputs_boot(void)
+{
+    uint8_t i;
+    dbg.boot_pins = inputs_boot_pins;
+    for (i = 0; i < 7; i++)
+        dbg.boot_io[i] = inputs_boot_io[i];
+}
+#endif
 
 void debug_setup(void)
 {
@@ -94,4 +128,21 @@ void debug_state(void)
     dbg.alt = usb_alt;
     dbg.resets = usb_resets;
     dbg.flags = FLAG_RECONNECTED | ((USBCS & USBCS_HSM) ? FLAG_HS : 0) | (usb_config ? FLAG_CONFIGURED : 0);
+#ifdef FWA_INPUTS
+    {
+        uint8_t i;
+        for (i = 0; i < 3; i++)
+            dbg.reports[i] = inputs_reports[i];
+        dbg.int0_io = inputs_int0_io;
+        dbg.int0_analog = inputs_int0_analog;
+        dbg.int1 = inputs_int1;
+        dbg.i2c_errors = inputs_i2c_errors;
+        dbg.i2c_last = inputs_i2c_last;
+        dbg.pins = (IOA & 0x03) | (IOC & 0x08);
+        dbg.pending = inputs_pending;
+        dbg.i2ctl = I2CTL;
+        dbg.ioe = IOE;
+        dbg.last_report = inputs_last_report;
+    }
+#endif
 }

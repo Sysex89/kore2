@@ -26,6 +26,8 @@ State as of tools 0.5.0 / libkore2 0.1.0. Everything measured so far came from *
 | B4 | **Answered (notes 10.5):** 32-byte reads of `0x25` and `0x26` return status 0 and all zeros; reads are harmless and the LED chips look write-only. | Closed. |
 | B5 | Do bare reads have any side effect on the PSoCs (clearing an interrupt flag, advancing a pointer)? | Device: compare repeated reads; check that `02` reports still arrive. |
 | B6 | Can the PSoC firmware be read via ISSP (code protection)? | Bench; not now. |
+| B7 | The interrupt lines (notes 10.13): does each PSoC pulse INT0/INT1, or hold it low until it is read? And what are PE7 (high from the IO interrupt until the IO block is read; a handshake?) and PE0 (toggled by v8's main loop every 4096 passes) wired to? | Device: M3's debug block keeps PA0/PA1/PC3 at boot and now; a scope on PA0/PA1/PE7/PE0 settles it. Bench: trace PE0/PE7 on the board. |
+| B8 | I2C speed: v8 never writes I2CTL, so the bus runs at what the boot left, 100 kHz unless U101's config byte asked for 400 kHz. | Device: M3's debug block reports I2CTL (byte `0xCB`). |
 
 ## C. Input behaviour (host driver, goal 1)
 
@@ -37,7 +39,7 @@ State as of tools 0.5.0 / libkore2 0.1.0. Everything measured so far came from *
 | C4 | **Answered (notes 10.6):** knob 1..8 are IO byte 3 bits 6, 4, 2, 0, 7, 5, 3, 1. Latency not measured. | Closed. libkore2 0.2.0 has the table (`k2_touch_bit`, `k2_touch_knob`). |
 | C5 | **Mostly answered (notes 10.6):** one count per click; right (first direction) decrements the byte; value persists across sessions. **Open:** counts per report at speed, and 9/8 clicks seen vs 10/10 asked. | Device: record a fast spin and a counted run. |
 | C6 | Analog: 3 items in device info, 4 in NI's service. Which jack is which (two footswitch ports, two pedals?), raw range (12-bit?), polarity, reading with nothing plugged in (all zero now). | Device: plug in pedals / footswitches. |
-| C7 | **Partly answered (notes 10.6):** `04` about every 1.0 s and `03` about every 1.18 s as heartbeats plus on-change; `02` only on change. Still open: what each AUTO_MSG flag does on v8. | Device: try each flag alone. |
+| C7 | **Partly answered (notes 10.6, 10.13):** `04` about every 1.0 s and `03` about every 1.18 s as heartbeats plus on-change; `02` only on change. v8 has no timer, so the heartbeats come from the PSoCs. Read in v8: each AUTO_MSG flag only gates its own report kind, and a disabled kind stays pending. Still open on the device: the rates under M3 (its bench compares them with stock's). | Device: M3 bench; try each flag alone. |
 | C8 | The `01 01 02` / stale-tail behaviour is understood for reports, but do multi-report bursts ever lose data? | Device: stress run, compare against polled reads. |
 | C9 | The knob flag at `+0x2c` and the analog flag `+7`: what sets them in NI's service? | Offline: more disassembly of `NIHardwareService.exe`. |
 

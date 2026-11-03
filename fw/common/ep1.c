@@ -11,9 +11,17 @@
  * (acknowledged), 09 (no reply). Commands that need I2C, the LCD or the UART
  * (00, 02..04, 06..08, 0c, 0f) get no reply until their milestone; stock's
  * default (0a, 0d, 0e, 10..ff) is no reply too.
+ *
+ * With FWA_INPUTS (M3 on, fw/common/inputs.h): before looking for a command,
+ * a pass sends one pending input report if EP1 IN is free, and if it does,
+ * that is all it does (stock reaches its reports by ljmp, 0x0788). Commands
+ * 02, 03 and 04 read their block into the zeroed buffer and arm IN themselves.
  */
 #include "ep1.h"
 #include "fx2regs.h"
+#ifdef FWA_INPUTS
+#include "inputs.h"
+#endif
 
 uint8_t ep1_auto_io, ep1_auto_analog, ep1_auto_erp;
 uint8_t ep1_last[4];
@@ -40,6 +48,10 @@ void ep1_init(void)
 uint8_t ep1_poll(void)
 {
     uint8_t i, cmd, n = 0;
+#ifdef FWA_INPUTS
+    if (!(EP1INCS & EPCS_BUSY) && inputs_report())
+        return 2;
+#endif
     if ((EP1INCS | EP1OUTCS) & EPCS_BUSY)
         return 0;
     for (i = 0; i < EP1_SIZE; i++)
@@ -65,12 +77,26 @@ uint8_t ep1_poll(void)
         ep1_auto_erp = EP1OUTBUF[3];
         n = 1;
         break;
+#ifdef FWA_INPUTS
+    case 0x02: /* READ_ERP */
+        ep1_last_reply = inputs_send_erp();
+        goto rearm;
+    case 0x03: /* READ_ANALOG */
+        ep1_last_reply = inputs_send_analog();
+        goto rearm;
+    case 0x04: /* READ_IO */
+        ep1_last_reply = inputs_send_io();
+        goto rearm;
+#endif
     }
     ep1_last_reply = n;
     if (n) {
         EP1INBC = n;
         SYNCDELAY;
     }
+#ifdef FWA_INPUTS
+rearm:
+#endif
     EP1OUTBC = 0;
     SYNCDELAY;
     return 1;
