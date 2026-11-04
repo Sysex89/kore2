@@ -70,11 +70,39 @@ Plan: a clean-room, stock-compatible firmware for the KORE 2's FX2LP, loaded int
 - **No PSoC config here.** The PSoCs keep the configuration v8 gave them at power-up, since a RAM load does not power-cycle them. Sending config is M4. A clone flashed to U101 would have to send it, so this is a gap to close before goal 3 persistence.
 - **Open:** what PE0 and PE7 are wired to; whether the PSoCs pulse their lines or hold them until read (the pins were high at boot and at the peek, which does not settle it). I2CTL is answered: `00`. C1, C5 and C6 stay host-side questions; the clone just forwards bytes.
 
-## M4: outputs (first PSoC writes)
+## M4: outputs (first PSoC writes; built and tested offline, bytes awaiting the owner's review)
 
-- **Scope.** `0c` DIMM_LEDS: two I2C writes, `0x20` + LED 0..15 to `0x25` and `0x20` + LED 16..31 to `0x26`. `0f` config: `10 buf[0..8]` to `0x24` and `10 buf[8] buf[9] buf[10]` to `0x27`. Power-up default touch values (stock sends only seven of the eight `0x6e` values, a latent off-by-one; sections 4.3 and 8). Startup LED animation (`led_anim_tick`, 10 steps); the ramp arithmetic is not worked out [open], so an equivalent animation is acceptable.
-- **Before running:** write down the exact bytes that will go to each address and have the owner look at them. LED chips looked write-only (B4); NI sends `0c` and `0f` on every plug-in, so both are known-benign, but their persistence inside the PSoCs is not (B3, D5). Order: LEDs first, `0f` last.
-- **Done when** `kore2ctl led <i> <v>` lights what the tables say for all 32 indices (D1, including 25 = wheel ring and 30 = backlight); brightness behaves like stock (D2); a host `0f` changes touch sensitivity as under stock (D5).
+- **Scope.** v8's output path, read in full for this (`docs/FIRMWARE_NOTES.md` 10.15): `0c` DIMM_LEDS (`20` + LED 0..15 to `0x25`, `20` + LED 16..31 to `0x26`), `0f` config (`10 buf[0..8]` to `0x24`, `10 buf[8..10]` to `0x27`), the power-up touch config to `0x24`, and the startup LED animation. Its arithmetic, open in 4.3, is now read: a triangle `0 → 64 → 0` per step, 137 passes. The LCD is M5.
+- **Decisions (taken 2026-11-04 when M4 was built):**
+  - **Copied as stock does it:** the writers' register-byte overwrite (LED 15's byte, `buf[7]`), the write statuses ignored, STOP and its wait after a failed write, the animation's `0x40` peak, and a host `0c` during the animation being overwritten on the next pass.
+  - **One change: the power-up config.** Stock sends `10`, seven `6e` and two bytes of memory nothing initialised (`8e de` in the dump), so knob 8's sensitivity and `buf[8]` are whatever was in RAM. fw-A sends `10 6e 6e 6e 6e 6e 6e 6e 6e 02`, which is what NI's host sends to `0x24` in its `0f` with the default sensitivity (5.2). Like stock, nothing goes to `0x27` at power-up.
+  - **Command `00` (raw I2C) stays silent.** On stock it reads or writes any address on the bus, U101 included. If it is ever added, it will come with an address filter.
+  - **The output code is behind `FWA_OUTPUTS`** (in `common/i2c.c`, `ep1.c`, `inputs.c` and `debug.c`), so M3's image is unchanged (`8249c27c…`, checked; M0..M2 too). The debug block grows to `0x114` bytes, layout version 4 (`common/debug.h`). It holds the animation's passes, phase, step and end flag, the power-up write's status, the write and error counts, the address of the last failed write, and the counts and bytes of the last `0c` and `0f`.
+- **The bytes the clone writes to the PSoCs, for the owner's review before the run.** Addresses are 8-bit (7-bit `0x24` = `0x48`, `0x25` = `0x4A`, `0x26` = `0x4C`, `0x27` = `0x4E`); all are constants in `common/outputs.c`. Nothing is ever sent to any other address.
+  1. **At each clone start** (after the load, and again after the bench's peek restarts it): `0x24` ← `10 6e 6e 6e 6e 6e 6e 6e 6e 02`. Then the animation, 137 passes of `0x25` ← `20` + LED 0..15 and `0x26` ← `20` + LED 16..31, values `00`..`40`, the same frames stock sends at every power-up, ending with every LED at `00`.
+  2. **The bench, to stock first and then to the clone, the same two commands:** `0c` with every LED `00` (`0x25` ← `20` + 16 × `00`, `0x26` ← `20` + 16 × `00`), then NI's default `0f` (`0x24` ← `10 6e 6e 6e 6e 6e 6e 6e 6e 02`, `0x27` ← `10 02 03 03`). NI's service sends both on every connect.
+  3. **The LED walk, to the clone only:** 32 `0c` frames each with one LED at `3f` (63) and the rest `00`, index 0..31, 600 ms each, then all 32 at `3f` for 2 s, then all `00`.
+  Whether the PSoCs keep any of this past a power cycle (B3, D5) is unknown. The RAM-loaded test does not depend on it, and every value above is one NI's own host or stock's power-up also sends.
+- **Code.** `common/outputs.c` (writers, power-up config, animation, commands), `i2c_write` in `common/i2c.c`, `m4/m4.c`. 4,807 bytes.
+- **Offline tests [done].**
+  - **`make -C fw test`** adds `tests/test_outputs.c` (457 checks under gcc), against a model of the I2C controller that records each transfer. It checks:
+    - the write sequence: STOP and its wait, also after an address NACK, a data NACK or a bus error;
+    - the power-up write, and that it goes before the boot read;
+    - every frame of the animation at both speeds, compared with a second model written byte for byte from the disassembly (the shifts, the 16-bit subtraction, the sign-flip comparisons), and the 137 and 273 pass counts;
+    - `0c` and `0f` on the wire, NI's own `0f`, a `0c` with `0x25` absent, and `00` staying silent.
+  - **Mutation testing.** Twelve deliberate bugs were planted. The test caught ten; the other two change nothing (at t = 64, `128 - t` is also 64; and swapping two LEDs within the same step).
+  - **`make -C fw sim`** adds `tests/sim_m4.py`: the real image in ucsim, with `i2c_read` and `i2c_write` stubbed at their entries. It checks the power-up write, the first frames, the animation run to its end (with `i2c_write` patched to return at once), `0c`, `0f`, a NACKed `0c`, `00`, and 12 debug-block fields.
+  - **kore2view against a fake device.** Its M4 checks ran against a fake libusb whose device runs `fw/common`'s code, with a scripted person. All fourteen passed, and the walk lit LEDs 0..31 in order. Pressing STOP failed the LED check, and the controls still ran. A replug before any answer failed it and skipped the controls. M2 and M3 still pass through the same fake.
+- **Bench checks (kore2view, `m4.ihx`).**
+  - **As M3**, plus `0c` all off and NI's default `0f`, sent to stock and to the clone: both must echo one byte, as stock does.
+  - **The peek** must show the animation ended, the power-up write's status `0`, no failed writes, no I2C read errors, and the clone's copy of the last `0c` and `0f` equal to what the bench sent.
+  - **The LED walk.** Then the person answers on the KORE 2 itself: **PLAY** if every LED lit as the screen showed, **STOP** if not. The screen marks the control each LED belongs to, from libkore2's tables.
+  - **Then the controls and the replug**, as in M3.
+- **Done when** all fourteen bench checks pass on the unit. That also answers D1 (the LED map) for all 32 indices, through the walk.
+- **Not covered by M4 (questions about the PSoCs, not about the clone, which forwards the bytes unchanged):**
+  - D2: brightness curve, and what `0x40` does;
+  - D5: what other touch sensitivities do;
+  - B3/D5: whether config survives a power cycle.
 
 ## M5: LCD
 

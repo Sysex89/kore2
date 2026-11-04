@@ -2,7 +2,13 @@
 #include "ep1.h"
 #include "fx2regs.h"
 #include "usb.h"
-#ifdef FWA_INPUTS
+#ifdef FWA_OUTPUTS
+#include "outputs.h"
+#endif
+#if defined(FWA_OUTPUTS)
+#include "inputs.h"
+#define DEBUG_VERSION 4
+#elif defined(FWA_INPUTS)
 #include "inputs.h"
 #define DEBUG_VERSION 3
 #else
@@ -27,6 +33,15 @@ struct fwa_debug {
     uint8_t i2c_errors, i2c_last;
     uint8_t boot_pins, pins, pending, i2ctl, ioe, last_report, zero2[2];
     uint8_t boot_io[8];
+#endif
+#ifdef FWA_OUTPUTS
+    uint16_t anim_passes, anim_phase;
+    uint8_t anim_step, anim_done, boot_cfg, write_errors;
+    uint16_t writes;
+    uint8_t write_last, write_bad;
+    uint16_t cmd_0c, cmd_0f;
+    uint8_t leds[32];
+    uint8_t cfg[11], zero3;
 #endif
 };
 
@@ -80,6 +95,20 @@ void debug_boot(char milestone)
     dbg.zero2[0] = dbg.zero2[1] = 0;
     for (i = 0; i < 8; i++)
         dbg.boot_io[i] = 0;
+#endif
+#ifdef FWA_OUTPUTS
+    dbg.anim_passes = dbg.anim_phase = 0;
+    dbg.anim_step = dbg.anim_done = 0;
+    dbg.boot_cfg = 0xFF;
+    dbg.write_errors = 0;
+    dbg.writes = 0;
+    dbg.write_last = dbg.write_bad = 0;
+    dbg.cmd_0c = dbg.cmd_0f = 0;
+    for (i = 0; i < 32; i++)
+        dbg.leds[i] = 0;
+    for (i = 0; i < 11; i++)
+        dbg.cfg[i] = 0;
+    dbg.zero3 = 0;
 #endif
 }
 
@@ -145,4 +174,30 @@ void debug_state(void)
         dbg.last_report = inputs_last_report;
     }
 #endif
+#ifdef FWA_OUTPUTS
+    dbg.anim_passes = outputs_anim_passes;
+    dbg.anim_phase = outputs_anim_phase;
+    dbg.anim_step = outputs_anim_step;
+    dbg.anim_done = outputs_anim_done;
+    dbg.boot_cfg = outputs_boot_status;
+    dbg.write_errors = outputs_write_errors;
+    dbg.writes = outputs_writes;
+    dbg.write_last = outputs_write_last;
+    dbg.write_bad = outputs_write_bad;
+    dbg.cmd_0c = outputs_cmd_0c;
+    dbg.cmd_0f = outputs_cmd_0f;
+#endif
 }
+
+#ifdef FWA_OUTPUTS
+/* After a 0c or 0f: the bytes the clone received (copied here rather than
+ * every pass, since they are 43 bytes). */
+void debug_outputs(void)
+{
+    uint8_t i;
+    for (i = 0; i < 32; i++)
+        dbg.leds[i] = outputs_last_leds[i];
+    for (i = 0; i < 11; i++)
+        dbg.cfg[i] = outputs_last_cfg[i];
+}
+#endif

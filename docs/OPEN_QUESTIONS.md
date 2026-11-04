@@ -22,7 +22,7 @@ State as of tools 0.5.0 / libkore2 0.1.0. Everything measured so far came from *
 |---|---|---|
 | B1 | **Partly answered (notes 10.5):** `0x23` is a fixed 16-byte block, zeros after (no wrap or ID). `0x24` has eight u16 values at offsets 16..31 (guess: touch-sensor data). `0x27` has a lone `0xd0` at offset 15. **Next:** repeat `read 0x24 32` and `read 0x27 32` several times at rest, then with one knob top touched, to see which values move (also settles C4). Then reads past 32 need a tool change (0.6.0). | Device: `kore2_i2c` reads, read-only. |
 | B2 | Which physical PSoC (U203–U206, U400) answers at which address? | Bench continuity or logic-analyzer capture of SV1 SDA/SCL. |
-| B3 | Write-side register map: the `0x10` register byte, the 10-byte touch/config block to `0x24`, the 4-byte block to `0x27`, the LED chips' `0x20` register byte. What does each byte do? | Offline for the data flow (done); Device for effects, but writes change live chips: do after a plan. |
+| B3 | Write-side register map (stock's power-up write to `0x24` is `10 6e×7` plus two uninitialised bytes, notes 10.15): the `0x10` register byte, the 10-byte touch/config block to `0x24`, the 4-byte block to `0x27`, the LED chips' `0x20` register byte. What does each byte do? | Offline for the data flow (done); Device for effects, but writes change live chips: do after a plan. |
 | B4 | **Answered (notes 10.5):** 32-byte reads of `0x25` and `0x26` return status 0 and all zeros; reads are harmless and the LED chips look write-only. | Closed. |
 | B5 | Do bare reads have any side effect on the PSoCs (clearing an interrupt flag, advancing a pointer)? | Device: compare repeated reads; check that `02` reports still arrive. |
 | B6 | Can the PSoC firmware be read via ISSP (code protection)? | Bench; not now. |
@@ -47,9 +47,9 @@ State as of tools 0.5.0 / libkore2 0.1.0. Everything measured so far came from *
 
 | # | Question | How to answer |
 |---|---|---|
-| D1 | LED map: does each of the 32 indices light what the tables say (ring, softkey, button, 25 = wheel ring, 30 = backlight)? Is 25 the wheel ring? | Device: `kore2ctl led <i> <v>` one at a time. Writes the same packet NI sends. |
+| D1 | LED map: does each of the 32 indices light what the tables say (ring, softkey, button, 25 = wheel ring, 30 = backlight)? Is 25 the wheel ring? | Device: M4's bench walks all 32 with the expected control marked on screen, and the person answers PLAY or STOP (fw/MILESTONES.md M4); or `kore2ctl led <i> <v>` one at a time. Writes the same packet NI sends. |
 | D2 | Brightness: linear 0..63 or curved (NI has seven curves at `0x4adc70`)? Does value 63 clip? | Device + offline (decode the curves). |
-| D3 | Startup animation: does it run with v8 as with v10, and does a host LED write stop it? | Device: watch at plug-in. |
+| D3 | **Answered from the code (notes 10.15):** v8 has the animation too, and a host `0c` does not stop it. Every pass sends all 32 LEDs, so a host write during it is overwritten, and it ends by itself after 137 passes (about 0.5 s, inferred). Its arithmetic is read: a triangle `0 → 64 → 0` per step, peak `0x40`. **Open:** its real length on the unit, and what the LED chips do with `0x40`. | Device: M4 plays it at each clone start; a phone video gives the length. |
 | D4 | LCD: does NI's init (`E2 A1 C8 A2 2C …`) work on v8? Column offset 4 vs OpenKoreBridge's 0. Contrast range. Controller part number. Pacing (12 ms assumed, NI's not measured). | Device: `libkore2` LCD test pattern (no CLI command yet), plus a photo of the module. |
 | D5 | Touch sensitivity: effect of the config block, sensible range (default `0x6e`), and what `buf[8] = 2`, `buf[9]`, `buf[10]` do. | Device: send `0f` with varied values and read IO byte 3. Changes PSoC config in RAM only? Unknown; decide before running. |
 | D6 | MIDI: commands `06` / `07`, one port, 31250 baud, running status. Never exercised. | Device: loop MIDI out to MIDI in with a cable. |

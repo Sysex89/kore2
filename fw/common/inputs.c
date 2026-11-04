@@ -8,6 +8,9 @@
 #include "inputs.h"
 #include "ep1.h"
 #include "i2c.h"
+#ifdef FWA_OUTPUTS
+#include "outputs.h"
+#endif
 
 #define I2C_ERP_RD 0x47    /* 0x23 << 1 | 1 */
 #define I2C_IO_RD 0x49     /* 0x24 */
@@ -128,6 +131,9 @@ void inputs_init(void)
     IOE &= (uint8_t)~PE7;
     inputs_pending = 0;
     IE |= IE_EA;
+#ifdef FWA_OUTPUTS
+    outputs_boot_config(); /* M4: stock writes the touch config here, before its boot read */
+#endif
     read_io(inputs_boot_io);
     /* the clone addition (inputs.h): pins held low count as pending */
     pins = (IOA & 0x03) | (IOC & PC3);

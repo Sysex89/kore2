@@ -10,8 +10,13 @@
  *   with interrupts off for those two steps; then wait for STOP to clear.
  *
  * On a NACK or bus error stock sets STOP and returns at once, without
- * waiting; so does this. One change: stock's dummy read lands at 0x0FB7, an
- * address inside its own code (its startup helper); this one is a variable.
+ * waiting; so does this. One change: stock's dummy read lands at 0x0FB7, a
+ * byte in its code area (between its startup helper and the LED animation
+ * table, FIRMWARE_NOTES 10.15); this one is a variable.
+ *
+ * With FWA_OUTPUTS (M4 on) also the write, from v8 0x0BE3: START, the address
+ * byte, then the data bytes while each is acknowledged, then STOP and a wait
+ * for it to clear, also after a NACK or a bus error.
  */
 #include "i2c.h"
 #include "fx2regs.h"
@@ -75,3 +80,18 @@ fail:
     I2CS_SET(I2CS_STOP);
     return st;
 }
+
+#ifdef FWA_OUTPUTS
+uint8_t i2c_write(uint8_t addr8, volatile __xdata uint8_t *buf, uint8_t len)
+{
+    uint8_t st, i;
+    I2CS_SET(I2CS_START);
+    st = put(addr8);
+    for (i = 0; st == I2C_OK && i < len; i++)
+        st = put(buf[i]);
+    I2CS_SET(I2CS_STOP); /* stock's no-STOP flag is only for command 00, which fw-A does not implement */
+    while (I2CS_GET() & I2CS_STOP)
+        ;
+    return st;
+}
+#endif

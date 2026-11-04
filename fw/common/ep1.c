@@ -16,11 +16,19 @@
  * a pass sends one pending input report if EP1 IN is free, and if it does,
  * that is all it does (stock reaches its reports by ljmp, 0x0788). Commands
  * 02, 03 and 04 read their block into the zeroed buffer and arm IN themselves.
+ *
+ * With FWA_OUTPUTS (M4 on, fw/common/outputs.h): 0c (LEDs) and 0f (config)
+ * write to the PSoCs from the OUT packet and reply with the echo alone.
+ * 00 (raw I2C) stays silent: on stock it reads or writes any address on the
+ * bus, the boot EEPROM U101 included.
  */
 #include "ep1.h"
 #include "fx2regs.h"
 #ifdef FWA_INPUTS
 #include "inputs.h"
+#endif
+#ifdef FWA_OUTPUTS
+#include "outputs.h"
 #endif
 
 uint8_t ep1_auto_io, ep1_auto_analog, ep1_auto_erp;
@@ -87,6 +95,14 @@ uint8_t ep1_poll(void)
     case 0x04: /* READ_IO */
         ep1_last_reply = inputs_send_io();
         goto rearm;
+#endif
+#ifdef FWA_OUTPUTS
+    case 0x0c: /* DIMM_LEDS */
+        n = outputs_cmd_leds();
+        break;
+    case 0x0f: /* config: touch sensitivity and the analog masks */
+        n = outputs_cmd_config();
+        break;
 #endif
     }
     ep1_last_reply = n;

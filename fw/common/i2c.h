@@ -18,4 +18,11 @@
  * an error the bytes read so far are in buf and the rest is untouched. */
 uint8_t i2c_read(uint8_t addr8, volatile __xdata uint8_t *buf, uint8_t len);
 
+#ifdef FWA_OUTPUTS
+/* Writes len (0..255) bytes from buf to the slave whose 8-bit write address is
+ * addr8 (7-bit address << 1). Returns I2C_OK, I2C_NACK (address or a data byte
+ * not acknowledged; the rest is not sent) or I2C_BERR. Always ends with STOP. */
+uint8_t i2c_write(uint8_t addr8, volatile __xdata uint8_t *buf, uint8_t len);
+#endif
+
 #endif

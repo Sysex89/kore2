@@ -40,6 +40,17 @@
  *   0x3ECE  0, 0
  *   0x3ED0  the IO block read at boot (7 bytes), then 0
  *
+ * From M4 on (FWA_OUTPUTS; layout version 4, the block grows to 0x114):
+ *   0x3ED8  startup animation: passes sent (u16 LE), phase (u16 LE), step,
+ *           done (1 once it has ended)
+ *   0x3EDE  status of the power-up config write to 0x24 (0xFF: not done)
+ *   0x3EDF  I2C writes that failed (saturates at 255)
+ *   0x3EE0  I2C writes (u16 LE); 0x3EE2 the last one's status; 0x3EE3 the
+ *           8-bit address of the last failed one (0: none)
+ *   0x3EE4  commands 0c and 0f handled (u16 LE each)
+ *   0x3EE8  the last 0c's 32 LED bytes, as received
+ *   0x3F08  the last 0f's config bytes buf[0..10], as received, then 0
+ *
  * 0x00..0x91 is M1's layout apart from byte 0x0E and the version, so the
  * bench decodes the common part once.
  */
@@ -49,7 +60,9 @@
 #include <stdint.h>
 
 #define DEBUG_ADDR 0x3E00
-#ifdef FWA_INPUTS
+#if defined(FWA_OUTPUTS)
+#define DEBUG_LEN 0x114
+#elif defined(FWA_INPUTS)
 #define DEBUG_LEN 0xD8
 #else
 #define DEBUG_LEN 0xBA
@@ -62,6 +75,9 @@ void debug_ep1(void);   /* after ep1_poll() handled a command */
 void debug_state(void); /* once a main-loop pass: config, alt, flags, resets */
 #ifdef FWA_INPUTS
 void debug_inputs_boot(void); /* after inputs_init() */
+#endif
+#ifdef FWA_OUTPUTS
+void debug_outputs(void); /* after ep1_poll() handled a 0c or 0f */
 #endif
 
 #endif

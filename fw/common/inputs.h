@@ -40,8 +40,8 @@ extern uint8_t inputs_boot_pins;   /* at inputs_init: b0 PA0, b1 PA1, b3 PC3 */
 extern uint8_t inputs_last_report; /* 0, or the command byte of the report just sent */
 extern __xdata uint8_t inputs_boot_io[7]; /* the IO block read by inputs_init */
 
-/* Stock's port setup (v8 hw_init and ports_int_init, minus the touch config
- * write, which is M4): port directions, PA0/PA1 as INT0#/INT1# on falling
+/* Stock's port setup (v8 hw_init and ports_int_init; the touch config write
+ * only with FWA_OUTPUTS, M4 on, fw/common/outputs.h): port directions, PA0/PA1 as INT0#/INT1# on falling
  * edges, interrupts on, then one read of the IO block as stock does at
  * power-up. Then, a clone addition: a PSoC may have pulled its pin low before
  * the RAM load and still be waiting to be read, which an edge-triggered pin
