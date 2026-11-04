@@ -17,7 +17,7 @@ Everything known about the device was learned by reading NI's driver installers 
 | Protocol notes (`docs/`) | USB protocol, LED map, LCD and input reports largely understood |
 | `libkore2` | Decodes buttons, knobs, wheel and touch; pedals are passed through raw |
 | `kore2view` | Input mapping confirmed on the real unit; firmware test bench ran M0 on the unit |
-| `fw/` | First test image (M0) runs on the unit; M1 (USB enumeration) passes on the unit too; M2 (EP1 commands) passes on the unit, and the Linux driver accepts it; M3 (buttons, knobs, wheel, pedals) passes on the unit too: our firmware reads the panel and reports it as stock does |
+| `fw/` | First test image (M0) runs on the unit; M1 (USB enumeration) passes on the unit too; M2 (EP1 commands) passes on the unit, and the Linux driver accepts it; M3 (buttons, knobs, wheel, pedals) passes on the unit too: our firmware reads the panel and reports it as stock does; M4 (the panel lights and NI's startup sweep) built and tested offline |
 
 **Safety.** The controller boots from a small EEPROM, and its panel runs on five PSoC chips. Nothing in this project writes either of them. Test firmware goes into the USB chip's RAM only, so **unplugging the controller always brings the original firmware back**.
 
@@ -75,6 +75,16 @@ M0 is a tiny program that does nothing but count. It proves that our own code ca
    - anything the controller itself did (lights, display) that looked odd.
 
 If anything shows **FAIL**, or the header turns red: click **SAVE LOG** first, then unplug the controller, wait 5 seconds, plug it back in, and send the same things. Nothing in this test can change the controller permanently.
+
+### Test firmware M4
+
+M4 is the first of our firmwares that also drives the panel's lights. Pull, then `make -C kore2view && make -C fw` as before, run `sudo ./kore2view --detach`, pick `m4.ihx` and click LOAD twice. **Do not touch the controller** until the bench asks. It first records NI's firmware as for M3, and sends it "all lights off" and NI's usual settings, which NI's own software sends every time the controller is plugged in. Then it loads M4 and does the same. The controller disconnects twice for about 2 seconds. Each time M4 starts, the panel plays NI's startup light sweep.
+
+1. **The light walk** (about 20 seconds): the panel lights one light at a time, and the picture on screen marks in orange the button, knob ring, wheel ring or display that should be lit. The top line says which one, as "LED walk 9/32: ...". Watch both: does the panel always light what the screen marks? At the end, all lights come on for 2 seconds, then go off.
+2. When the top line asks **"Did every LED light as the screen showed?"**, press **PLAY** on the controller if they all matched, or **STOP** if any did not. If one did not, note its number from the top line (or what lit instead).
+3. When the line "Controls on the clone" says **do: btn touch knob wheel**: press any button, touch a knob, turn that knob a little, and turn the big wheel a few clicks, as for M3.
+4. Then unplug, wait 5 seconds, plug back in, press a button, and wait for the last line to read **PASS**.
+5. Click **SAVE LOG** and send the file and a screenshot. Say which lights did not match, if any. A phone video of the walk next to the screen would help too.
 
 ### Test firmware M3
 
