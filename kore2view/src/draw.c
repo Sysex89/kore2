@@ -1,5 +1,6 @@
 #include "draw.h"
 #include "layout.h"
+#include "kore2.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -157,6 +158,51 @@ static void draw_jack(SDL_Renderer *r, const ui_state *u, const widget *w, int i
     }
 }
 
+/* ---- LEDs the bench lit (M4) ---- */
+
+/* An amber mark per lit LED on the control libkore2's tables say it belongs
+ * to (FIRMWARE_NOTES 4.3, 5.4): a ring round a knob or the wheel, a bar over a
+ * button or softkey, a frame round the LCD for the backlight. Brightness
+ * follows the value (0..63). */
+static rgb led_color(int v)
+{
+    float f = SDL_clamp((float)v / K2_LED_MAX, 0.0f, 1.0f);
+    return (rgb){(Uint8)(60 + 195 * f), (Uint8)(40 + 150 * f), (Uint8)(10 + 30 * f)};
+}
+
+static void led_bar(SDL_Renderer *r, const widget *w, rgb c)
+{
+    float bw = (float)strlen(w->label) * 8.0f + 18.0f;
+    fill_rect(r, w->x - bw / 2, w->y - 22, bw, 6, c);
+}
+
+static void draw_leds(SDL_Renderer *r, const uint8_t *led)
+{
+    for (int i = 0; i < K2_NUM_LEDS; i++) {
+        if (!led[i])
+            continue;
+        rgb c = led_color(led[i]);
+        const widget *w = NULL;
+        for (int k = 0; k < K2_NUM_KNOBS; k++) {
+            if (k2_ring_led[k] == i && (w = layout_find(W_KNOB, k)))
+                ring(r, w->x, w->y, 36, 6, c, C_PLATE);
+            if (k2_softkey_led[k] == i)
+                for (int b = 16; b < 24; b++) /* softkey IO bit 16+j has LED 4 0 12 8 11 15 3 7 (5.4) */
+                    if ((const uint8_t[]){4, 0, 12, 8, 11, 15, 3, 7}[b - 16] == i && (w = layout_button(b)))
+                        led_bar(r, w, c);
+        }
+        if (i == K2_LED_BACKLIGHT && (w = layout_find(W_LCD, 0))) {
+            fill_rect(r, w->x - 96, w->y - 52, 192, 6, c);
+            fill_rect(r, w->x - 96, w->y + 46, 192, 6, c);
+        } else if (i == 25 && (w = layout_find(W_WHEEL, 0)))
+            ring(r, w->x, w->y, 86, 7, c, C_PLATE);
+        else
+            for (int b = 0; b < 16; b++)
+                if (k2_button_led[b] == i && (w = layout_button(b)))
+                    led_bar(r, w, c);
+    }
+}
+
 /* ---- panels ---- */
 
 static void draw_log(SDL_Renderer *r, const ui_state *u)
@@ -220,6 +266,14 @@ void draw_frame(SDL_Renderer *r, const ui_state *u, const view_opts *o)
         case W_PEDAL:
         case W_JACK: draw_jack(r, u, &w[i], o->show_ids); break;
         }
+    }
+    if (o->leds) { /* drawn first under the widgets would hide them; redraw the knobs and wheel on top */
+        draw_leds(r, o->leds);
+        for (int i = 0; i < n; i++)
+            if (w[i].kind == W_KNOB)
+                draw_knob(r, u, &w[i], o->show_ids);
+            else if (w[i].kind == W_WHEEL)
+                draw_wheel(r, u, &w[i]);
     }
     draw_log(r, u);
     text(r, 20, CANVAS_H - 20, C_DIM, "Esc/Q quit   R reset 'seen' ticks   I toggle raw ids   green = down, cyan ring = touched, amber = turning, dot = seen   |   firmware: click LOAD twice");

@@ -5,7 +5,9 @@
  * UI copies a status snapshot once a frame.
  *
  * What it writes: FX2 RAM below 0x4000 and CPUCS = 0/1, through 0xA0 only
- * (kore2_fx2.h). Never the EEPROM, never the PSoCs. A replug restores stock.
+ * (kore2_fx2.h); for M4 also EP1 commands 0c (LEDs) and 0f (NI's default
+ * config), which NI's own host sends on every connect. Never the EEPROM. A
+ * replug restores stock.
  */
 #ifndef FW_H
 #define FW_H
@@ -22,6 +24,7 @@ typedef enum {
     FW_TEST_M1,   /* fw/m1: renumerates; descriptors compared with stock's (M1) */
     FW_TEST_M2,   /* fw/m2: as M1, plus EP1 replies compared with stock's (M2) */
     FW_TEST_M3,   /* fw/m3: as M2, plus input reads and reports compared with stock's, then the controls (M3) */
+    FW_TEST_M4,   /* fw/m4: as M3, plus 0c/0f compared with stock's, the write counters, and an LED walk (M4) */
 } fw_test;
 
 typedef struct {
@@ -53,7 +56,7 @@ typedef enum {
 
 #define FW_LOG 64
 #define FW_LOGW 200
-#define FW_CHECKS 12
+#define FW_CHECKS 14
 
 typedef struct {
     int busy;
@@ -69,6 +72,11 @@ typedef struct {
     int have_peek;
     uint8_t peek[16];
     int inputs; /* the image in RAM reports input (M3 on), so the live view should show it */
+    /* M4's LED walk: the LEDs the bench has just lit, for the screen to show
+     * next to the controls, and what the person is asked to do (header) */
+    int led_show;
+    uint8_t led[32];
+    char prompt[120];
 } fw_status;
 
 typedef struct fw_worker fw_worker;
@@ -90,6 +98,7 @@ typedef struct {
     unsigned bcd; /* that device's bcdDevice, 0 if none */
     long events;  /* events so far */
     long kind[5]; /* events so far by k2_event_type */
+    uint32_t down; /* buttons held now, by IO bit (M4's answer: Play = bit 14, Stop = bit 15) */
 } fw_seen;
 void fw_observe_source(fw_worker *w, const fw_seen *s);
 /* Writes the device state, the current checklist and every log line since the

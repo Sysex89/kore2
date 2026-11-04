@@ -25,6 +25,7 @@ typedef struct {
     const char *detail;
     const char *mode; /* "LIVE" or "REPLAY" */
     int header_warn;  /* detail overridden by the firmware panel: 1 amber, 2 red */
+    const uint8_t *leds; /* 32 LED values the bench has just sent (M4's walk), drawn on their controls; or NULL */
 } view_opts;
 
 /* Draws everything except the firmware panel (fwpanel_draw, called after this). */

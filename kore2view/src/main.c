@@ -146,7 +146,7 @@ int main(int argc, char **argv)
         opts.detail = detail;
         opts.header_warn = 0;
         if (fw) {
-            fw_seen seen = {opts.state == SRC_LIVE, source_bcd(src), ui.n_events, {0}};
+            fw_seen seen = {opts.state == SRC_LIVE, source_bcd(src), ui.n_events, {0}, ui.down};
             memcpy(seen.kind, ui.n_kind, sizeof seen.kind);
             fw_observe_source(fw, &seen);
             fw_get(fw, &fws);
@@ -161,6 +161,11 @@ int main(int argc, char **argv)
                 snprintf(detail, sizeof detail, "8051 held after a failed load: unplug and replug the KORE 2");
                 opts.header_warn = 2;
             }
+            if (fws.prompt[0]) { /* the bench asks the person to do something */
+                snprintf(detail, sizeof detail, "%s", fws.prompt);
+                opts.header_warn = 1;
+            }
+            opts.leds = fws.led_show ? fws.led : NULL;
         }
         draw_frame(ren, &ui, &opts);
         fwpanel_draw(ren, &fwp, &fws);
