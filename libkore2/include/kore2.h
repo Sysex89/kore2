@@ -182,7 +182,9 @@ int k2_send(k2_dev *d, const uint8_t *pkt, size_t n);
 int k2_recv(k2_dev *d, uint8_t *buf, size_t cap, unsigned timeout_ms);
 /* Send GET_DEVICE_INFO and wait for the reply, skipping other reports. */
 int k2_get_info(k2_dev *d, k2_info *info);
-/* Adapter for k2_lcd: ctx is a k2_dev*. LCD packets are paced (~12 ms). */
+/* Adapter for k2_lcd: ctx is a k2_dev*. LCD packets are paced (~12 ms), and
+ * each one's echo is read before it returns (the firmware waits for that;
+ * input reports read meanwhile are dropped). */
 int k2_lcd_send_usb(void *ctx, const uint8_t *pkt, size_t n);
 void k2_lcd_delay_usb(void *ctx, unsigned ms);
 

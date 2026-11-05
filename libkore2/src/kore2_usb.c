@@ -8,6 +8,7 @@
 #define EP_IN 0x81
 #define TIMEOUT_MS 1000
 #define LCD_GAP_MS 12 /* OpenKoreBridge paces LCD packets ~12 ms apart; NI's pacing not measured */
+#define LCD_ECHO_MS 100 /* the echo comes within microseconds; this only bounds a missing one */
 
 struct k2_dev {
     libusb_context *ctx;
@@ -99,6 +100,22 @@ int k2_lcd_send_usb(void *ctx, const uint8_t *pkt, size_t n)
     if (d->last_lcd.tv_sec && ms >= 0 && ms < LCD_GAP_MS)
         sleep_ms((unsigned)(LCD_GAP_MS - ms));
     int rc = k2_send(d, pkt, n);
+    if (rc >= 0) {
+        /* The firmware echoes every 08 (one byte) and takes no further OUT
+         * packet until that echo has been read (stock's dispatcher, notes 10.10),
+         * so read it here; reports that arrive first are dropped. */
+        uint8_t buf[512];
+        for (int i = 0; i < 8; i++) {
+            int k = k2_recv(d, buf, sizeof buf, LCD_ECHO_MS);
+            if (k <= 0) {
+                if (k < 0)
+                    rc = k;
+                break;
+            }
+            if (buf[0] == pkt[0])
+                break;
+        }
+    }
     clock_gettime(CLOCK_MONOTONIC, &d->last_lcd);
     return rc;
 }
