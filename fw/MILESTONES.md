@@ -70,7 +70,7 @@ Plan: a clean-room, stock-compatible firmware for the KORE 2's FX2LP, loaded int
 - **No PSoC config here.** The PSoCs keep the configuration v8 gave them at power-up, since a RAM load does not power-cycle them. Sending config is M4. A clone flashed to U101 would have to send it, so this is a gap to close before goal 3 persistence.
 - **Open:** what PE0 and PE7 are wired to; whether the PSoCs pulse their lines or hold them until read (the pins were high at boot and at the peek, which does not settle it). I2CTL is answered: `00`. C1, C5 and C6 stay host-side questions; the clone just forwards bytes.
 
-## M4: outputs (first PSoC writes; built and tested offline, bytes awaiting the owner's review)
+## M4: outputs (first PSoC writes; passed on the device 2026-11-05)
 
 - **Scope.** v8's output path, read in full for this (`docs/FIRMWARE_NOTES.md` 10.15): `0c` DIMM_LEDS (`20` + LED 0..15 to `0x25`, `20` + LED 16..31 to `0x26`), `0f` config (`10 buf[0..8]` to `0x24`, `10 buf[8..10]` to `0x27`), the power-up touch config to `0x24`, and the startup LED animation. Its arithmetic, open in 4.3, is now read: a triangle `0 → 64 → 0` per step, 137 passes. The LCD is M5.
 - **Decisions (taken 2026-11-04 when M4 was built):**
@@ -83,7 +83,7 @@ Plan: a clean-room, stock-compatible firmware for the KORE 2's FX2LP, loaded int
   2. **The bench, to stock first and then to the clone, the same two commands:** `0c` with every LED `00` (`0x25` ← `20` + 16 × `00`, `0x26` ← `20` + 16 × `00`), then NI's default `0f` (`0x24` ← `10 6e 6e 6e 6e 6e 6e 6e 6e 02`, `0x27` ← `10 02 03 03`). NI's service sends both on every connect.
   3. **The LED walk, to the clone only:** 32 `0c` frames each with one LED at `3f` (63) and the rest `00`, index 0..31, 600 ms each, then all 32 at `3f` for 2 s, then all `00`.
   Whether the PSoCs keep any of this past a power cycle (B3, D5) is unknown. The RAM-loaded test does not depend on it, and every value above is one NI's own host or stock's power-up also sends.
-- **Code.** `common/outputs.c` (writers, power-up config, animation, commands), `i2c_write` in `common/i2c.c`, `m4/m4.c`. 4,807 bytes.
+- **Code.** `common/outputs.c` (writers, power-up config, animation, commands), `i2c_write` in `common/i2c.c`, `m4/m4.c`. 4,793 bytes.
 - **Offline tests [done].**
   - **`make -C fw test`** adds `tests/test_outputs.c` (457 checks under gcc), against a model of the I2C controller that records each transfer. It checks:
     - the write sequence: STOP and its wait, also after an address NACK, a data NACK or a bus error;
@@ -98,7 +98,8 @@ Plan: a clean-room, stock-compatible firmware for the KORE 2's FX2LP, loaded int
   - **The peek** must show the animation ended, the power-up write's status `0`, no failed writes, no I2C read errors, and the clone's copy of the last `0c` and `0f` equal to what the bench sent.
   - **The LED walk.** Then the person answers on the KORE 2 itself: **PLAY** if every LED lit as the screen showed, **STOP** if not. The screen marks the control each LED belongs to, from libkore2's tables.
   - **Then the controls and the replug**, as in M3.
-- **Done when** all fourteen bench checks pass on the unit. That also answers D1 (the LED map) for all 32 indices, through the walk.
+- **Result on the unit (2026-11-05, `docs/FIRMWARE_NOTES.md` 10.16): all fourteen bench checks passed, replug included.** Stock and the clone each echoed `0c` and `0f`. The clone made 279 I2C writes with 0 failures (power-up config, 137 animation passes, the bench's `0c` and `0f`), and its copies of the last `0c` and `0f` equalled what the bench sent. The animation ended after 137 passes, as read. In the walk the person pressed PLAY: every one of the 32 LEDs lit the control the screen marked (D1). The clone came back about 235 ms later than M3 did, most likely because the animation's writes slow the polled EP0 during enumeration [inferred].
+- **Done when** all fourteen bench checks pass on the unit (done). That also answers D1 (the LED map) for all 32 indices, through the walk (done).
 - **Not covered by M4 (questions about the PSoCs, not about the clone, which forwards the bytes unchanged):**
   - D2: brightness curve, and what `0x40` does;
   - D5: what other touch sensitivities do;

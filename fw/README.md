@@ -16,7 +16,7 @@ Detail, acceptance tests, risks and open decisions for each milestone: [`MILESTO
 | M1 | USB enumeration: renumerates with stock's descriptors, answers EP0 (`m1/m1.c`, `common/`) | passed on the tester's unit (2026-11-02); replug not yet logged |
 | M2 | EP1 core: stock's dispatcher, cmds `01`, `05`, `09`, `0b` (`m2/m2.c`, `common/ep1.c`) | passed on the tester's unit (2026-11-03); `snd-usb-caiaq` binds to it |
 | M3 | Inputs: I2C reads of `0x24`/`0x23`/`0x27`, reports `04`/`02`/`03`, commands `02`..`04` (`m3/m3.c`, `common/i2c.c`, `common/inputs.c`) | passed on the tester's unit (2026-11-03) |
-| M4 | Outputs: LEDs `0c`, config `0f`, power-up config, startup animation; the first PSoC writes (`m4/m4.c`, `common/outputs.c`) | built and tested offline; the bytes it writes await the owner's review (MILESTONES.md M4) |
+| M4 | Outputs: LEDs `0c`, config `0f`, power-up config, startup animation; the first PSoC writes (`m4/m4.c`, `common/outputs.c`) | passed on the tester's unit (2026-11-05); the LED map holds for all 32 indices |
 | M5 | LCD on Port D / PC0..PC4, cmd `08` | not started |
 | M6 | MIDI UART, cmds `06`/`07` | not started |
 
@@ -30,6 +30,7 @@ Later milestones may change `common/`, and with it the images of milestones alre
 | `m1.ihx` | 2026-11-02 | `bc40814` | 2,258 B | `10807aad42502c0090ff57a5374b41e2` |
 | `m2.ihx` | 2026-11-03 | `3ffa103` | 2,727 B | `fad44b3add536880c1d0c5e4936565e6` |
 | `m3.ihx` | 2026-11-03 | `856d4ed` | 3,785 B | `8249c27c47096213f441395fed3f6f49` |
+| `m4.ihx` | 2026-11-05 | `fc62827` | 4,793 B | `89db1758b2d6fba154bfd8d3e31dce83` |
 
 ## M0 run order (on the unit)
 
