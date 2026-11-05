@@ -166,6 +166,7 @@ int main(int argc, char **argv)
                 opts.header_warn = 1;
             }
             opts.leds = fws.led_show ? fws.led : NULL;
+            opts.lcd = fws.lcd_show ? fws.lcd : NULL;
         }
         draw_frame(ren, &ui, &opts);
         fwpanel_draw(ren, &fwp, &fws);

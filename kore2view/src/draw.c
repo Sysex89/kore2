@@ -117,13 +117,27 @@ static void draw_wheel(SDL_Renderer *r, const ui_state *u, const widget *w)
         tick_mark(r, w->x + rad * 0.72f, w->y - rad * 0.72f);
 }
 
-static void draw_lcd(SDL_Renderer *r, const widget *w)
+/* lcd: 128x64 pixels in the LCD's page layout (bit 0 of byte p*128+x is row
+ * 8p), drawn dark on a lit panel at 1.25x; NULL draws the idle panel. */
+static void draw_lcd(SDL_Renderer *r, const widget *w, const uint8_t *lcd)
 {
     float bw = 176, bh = 88;
     fill_rect(r, w->x - bw / 2 - 5, w->y - bh / 2 - 5, bw + 10, bh + 10, C_EDGE);
-    fill_rect(r, w->x - bw / 2, w->y - bh / 2, bw, bh, (rgb){24, 40, 34});
-    text_c(r, w->x, w->y - 8, (rgb){90, 150, 120}, w->label);
-    text_c(r, w->x, w->y + 6, C_DIM, "not driven");
+    if (!lcd) {
+        fill_rect(r, w->x - bw / 2, w->y - bh / 2, bw, bh, (rgb){24, 40, 34});
+        text_c(r, w->x, w->y - 8, (rgb){90, 150, 120}, w->label);
+        text_c(r, w->x, w->y + 6, C_DIM, "not driven");
+        return;
+    }
+    const float s = 1.25f, x0 = w->x - 64 * s, y0 = w->y - 32 * s;
+    fill_rect(r, w->x - bw / 2, w->y - bh / 2, bw, bh, (rgb){150, 190, 120});
+    color(r, (rgb){20, 30, 20});
+    for (int y = 0; y < 64; y++)
+        for (int x = 0; x < 128; x++)
+            if (lcd[(y >> 3) * 128 + x] >> (y & 7) & 1) {
+                SDL_FRect px = {x0 + x * s, y0 + y * s, s, s};
+                SDL_RenderFillRect(r, &px);
+            }
 }
 
 static void draw_jack(SDL_Renderer *r, const ui_state *u, const widget *w, int ids)
@@ -261,7 +275,7 @@ void draw_frame(SDL_Renderer *r, const ui_state *u, const view_opts *o)
         case W_SOFTKEY: draw_button(r, u, &w[i], o->show_ids); break;
         case W_KNOB: draw_knob(r, u, &w[i], o->show_ids); break;
         case W_WHEEL: draw_wheel(r, u, &w[i]); break;
-        case W_LCD: draw_lcd(r, &w[i]); break;
+        case W_LCD: draw_lcd(r, &w[i], o->lcd); break;
         case W_FOOT:
         case W_PEDAL:
         case W_JACK: draw_jack(r, u, &w[i], o->show_ids); break;
