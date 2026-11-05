@@ -17,7 +17,7 @@ Everything known about the device was learned by reading NI's driver installers 
 | Protocol notes (`docs/`) | USB protocol, LED map, LCD and input reports largely understood |
 | `libkore2` | Decodes buttons, knobs, wheel and touch; pedals are passed through raw |
 | `kore2view` | Input mapping confirmed on the real unit; firmware test bench ran M0 on the unit |
-| `fw/` | First test image (M0) runs on the unit; M1 (USB enumeration) passes on the unit too; M2 (EP1 commands) passes on the unit, and the Linux driver accepts it; M3 (buttons, knobs, wheel, pedals) passes on the unit too: our firmware reads the panel and reports it as stock does; M4 (the panel lights and NI's startup sweep) passes on the unit too, and every light sits where the tables say |
+| `fw/` | First test image (M0) runs on the unit; M1 (USB enumeration) passes on the unit too; M2 (EP1 commands) passes on the unit, and the Linux driver accepts it; M3 (buttons, knobs, wheel, pedals) passes on the unit too: our firmware reads the panel and reports it as stock does; M4 (the panel lights and NI's startup sweep) passes on the unit too, and every light sits where the tables say; M5 (the display, with our firmware's own animated splash until the computer takes the display over) built and tested offline |
 
 **Safety.** The controller boots from a small EEPROM, and its panel runs on five PSoC chips. Nothing in this project writes either of them. Test firmware goes into the USB chip's RAM only, so **unplugging the controller always brings the original firmware back**.
 
@@ -75,6 +75,15 @@ M0 is a tiny program that does nothing but count. It proves that our own code ca
    - anything the controller itself did (lights, display) that looked odd.
 
 If anything shows **FAIL**, or the header turns red: click **SAVE LOG** first, then unplug the controller, wait 5 seconds, plug it back in, and send the same things. Nothing in this test can change the controller permanently.
+
+### Test firmware M5
+
+M5 is the first of our firmwares that drives the display, and the first that does something NI's firmware never does: until the computer takes the display over, it plays its own animated splash (shapes and messages). Pull, then `make -C kore2view && make -C fw` as before, run `sudo ./kore2view --detach`, pick `m5.ihx` and click LOAD twice. **Do not touch the controller** until the bench asks. It runs everything the M4 test did, light walk included, and asks the same question after the walk. Then:
+
+1. The display's backlight comes on. When the top line asks **"Does the display show moving shapes and messages?"**, press **PLAY** if it does, **STOP** if it is blank, garbled or unreadable. Say what you saw either way; a phone video of the display for 40 seconds would be great (it shows five different scenes, about 8 seconds each).
+2. The bench then sends a test picture to the display and shows the same picture on screen, where the display is drawn. When asked **"Does the display show the picture on the screen?"**, press **PLAY** if they match: the whole frame round the edge, a square in each corner (big at top left, smaller going clockwise), the arrow at the top, the circle and the cross. Press **STOP** if anything is cut off, shifted, upside down or mirrored. A photo of the display at that moment helps a lot.
+3. Do the controls (button, touch, knob, wheel) as for M3, then unplug, wait 5 seconds, plug back in and press a button.
+4. Click **SAVE LOG** and send the file, a screenshot, and the video and photo if you have them.
 
 ### Test firmware M4
 
