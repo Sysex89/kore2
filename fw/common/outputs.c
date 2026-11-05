@@ -148,6 +148,18 @@ uint8_t outputs_cmd_leds(void)
     return 1;
 }
 
+#ifdef FWA_SPLASH
+/* M5: LED 30 (the LCD backlight) at 63, through the same writer, to the chip
+ * that holds it only (0x26: 20 + LED 16..31). Called once the animation is
+ * over, so every other LED in the buffer is 0. */
+uint8_t outputs_backlight(void)
+{
+    shadow[1 + 30] = 0x3F;
+    shadow[16] = REG_LED;
+    return write(I2C_LED_HI_WR, shadow + 16, 17);
+}
+#endif
+
 uint8_t outputs_cmd_config(void)
 {
     uint8_t i;

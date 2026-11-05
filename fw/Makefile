@@ -5,14 +5,17 @@
 # nothing here writes the EEPROM.
 #
 # RAM map (16 KB, code and data share it):
-#   0x0000..0x2FFF  code and constants
-#   0x3000..0x3DFF  XDATA variables
+#   0x0000..0x2FFF  code and constants (M5: 0x0000..0x37FF)
+#   0x3000..0x3DFF  XDATA variables (M5: 0x3800..0x3DFF)
 #   0x3E00..0x3FFF  debug block, fixed addresses per image (read with a peek)
 SDCC ?= $(shell command -v sdcc 2>/dev/null || command -v sdcc-sdcc 2>/dev/null)
 ifeq ($(SDCC),)
 $(error SDCC not found: install the sdcc package)
 endif
 SDFLAGS = -mmcs51 --model-small --code-loc 0x0000 --code-size 0x3000 --xram-loc 0x3000 --xram-size 0x0E00 --iram-size 256
+# M5's splash needs more code and less XDATA (its frame buffer is 1 KB); the
+# earlier images keep the split they were tested with.
+SDFLAGS5 = -mmcs51 --model-small --code-loc 0x0000 --code-size 0x3800 --xram-loc 0x3800 --xram-size 0x0600 --iram-size 256
 # M0 keeps the flags it was tested with on the unit (its image must not change;
 # with them, its XDATA would overlap code, which M0 does not use).
 SDFLAGS_M0 = -mmcs51 --model-small --code-loc 0x0000 --code-size 0x4000 --xram-loc 0x0000 --xram-size 0x4000 --iram-size 256
@@ -33,10 +36,14 @@ COMMON3_H = $(COMMON2_H) common/i2c.h common/inputs.h
 # switched on by FWA_OUTPUTS, so M3's image does not change.
 COMMON4 = $(COMMON3) common/outputs.c
 COMMON4_H = $(COMMON3_H) common/outputs.h
+# From M5 on: the LCD bus and command 08 (FWA_LCD), and the splash with its
+# drawing kit (FWA_SPLASH), so M4's image does not change.
+COMMON5 = $(COMMON4) common/lcd.c common/gfx.c common/splash.c
+COMMON5_H = $(COMMON4_H) common/lcd.h common/gfx.h common/splash.h
 
-all: build/m0.ihx build/m1.ihx build/m2.ihx build/m3.ihx build/m4.ihx
+all: build/m0.ihx build/m1.ihx build/m2.ihx build/m3.ihx build/m4.ihx build/m5.ihx
 
-build build/m1 build/m2 build/m3 build/m4:
+build build/m1 build/m2 build/m3 build/m4 build/m5 build/splash:
 	mkdir -p $@
 
 build/m0.ihx: m0/m0.c | build
@@ -83,6 +90,16 @@ build/m4.ihx: $(M4_REL)
 	$(SDCC) $(M4_FLAGS) -o build/m4/m4.ihx $(M4_REL)
 	cp build/m4/m4.ihx $@
 
+M5_FLAGS = $(SDFLAGS5) -DFWA_BCD=0xA005 -DFWA_INPUTS -DFWA_OUTPUTS -DFWA_LCD -DFWA_SPLASH
+M5_REL = build/m5/m5.rel $(patsubst common/%.c,build/m5/%.rel,$(COMMON5))
+build/m5/%.rel: m5/%.c $(COMMON5_H) | build/m5
+	$(SDCC) $(M5_FLAGS) -Icommon -c -o $@ $<
+build/m5/%.rel: common/%.c $(COMMON5_H) | build/m5
+	$(SDCC) $(M5_FLAGS) -Icommon -c -o $@ $<
+build/m5.ihx: $(M5_REL)
+	$(SDCC) $(M5_FLAGS) -o build/m5/m5.ihx $(M5_REL)
+	cp build/m5/m5.ihx $@
+
 # Host tests: the EP0 code under gcc against a mock register file.
 build/test_usb: tests/test_usb.c common/usb.c common/desc.c $(COMMON_H) | build
 	$(CC) $(CFLAGS) -DFX2_HOST_TEST -Icommon -o $@ tests/test_usb.c common/usb.c common/desc.c
@@ -100,20 +117,33 @@ build/test_inputs: tests/test_inputs.c common/i2c.c common/inputs.c common/ep1.c
 build/test_outputs: tests/test_outputs.c common/i2c.c common/inputs.c common/outputs.c common/ep1.c $(COMMON4_H) | build
 	$(CC) $(CFLAGS) -DFX2_HOST_TEST -DFWA_INPUTS -DFWA_OUTPUTS -Icommon -o $@ tests/test_outputs.c common/i2c.c common/inputs.c common/outputs.c common/ep1.c
 
-test: build/test_usb build/test_ep1 build/test_inputs build/test_outputs
+# M5's LCD path: lcd.c against a model of the controller that decodes the bus,
+# the splash's init and frames through it, gfx.c, and ep1.c with FWA_LCD.
+M5_TEST_SRC = tests/test_lcd.c common/i2c.c common/inputs.c common/outputs.c common/ep1.c common/lcd.c common/gfx.c common/splash.c
+build/test_lcd: $(M5_TEST_SRC) $(COMMON5_H) | build
+	$(CC) $(CFLAGS) -DFX2_HOST_TEST -DFWA_INPUTS -DFWA_OUTPUTS -DFWA_LCD -DFWA_SPLASH -Icommon -o $@ $(M5_TEST_SRC)
+
+test: build/test_usb build/test_ep1 build/test_inputs build/test_outputs build/test_lcd
 	./build/test_usb
 	./build/test_ep1
 	./build/test_inputs
 	./build/test_outputs
+	./build/test_lcd
+
+# The splash's scenes as pictures (PGM, 4x scale), rendered by the host build
+# through the controller model: build/splash/scene<s>-<frame>.pgm.
+splash: build/test_lcd | build/splash
+	./build/test_lcd --render build/splash
 
 # The real images in SDCC's 8051 simulator (needs s51 from the sdcc package).
-sim: build/m1.ihx build/m2.ihx build/m3.ihx build/m4.ihx
+sim: build/m1.ihx build/m2.ihx build/m3.ihx build/m4.ihx build/m5.ihx
 	python3 -I tests/sim_m1.py build/m1.ihx build/m1/m1.rst
 	python3 -I tests/sim_m2.py build/m2.ihx build/m2/m2.rst
 	python3 -I tests/sim_m3.py build/m3.ihx build/m3
 	python3 -I tests/sim_m4.py build/m4.ihx build/m4
+	python3 -I tests/sim_m5.py build/m5.ihx build/m5
 
 clean:
 	rm -rf build
 
-.PHONY: all clean test sim
+.PHONY: all clean test sim splash

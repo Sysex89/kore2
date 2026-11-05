@@ -51,6 +51,18 @@
  *   0x3EE8  the last 0c's 32 LED bytes, as received
  *   0x3F08  the last 0f's config bytes buf[0..10], as received, then 0
  *
+ * From M5 on (FWA_LCD and FWA_SPLASH; layout version 5, the block grows to 0x124):
+ *   0x3F14  commands 08 handled (u16 LE); 0x3F16 bytes they put on the LCD
+ *           bus (u16 LE)
+ *   0x3F18  the last 08's type and n bytes (EP1OUTBUF[1], [2]), as received
+ *   0x3F1A  splash state (fw/common/splash.h: 4 idle, 5 sending, 6 the host's),
+ *           scene 0..4
+ *   0x3F1C  splash frames sent (u16 LE); 0x3F1E timer 0 ticks of 32.768 ms (u16 LE)
+ *   0x3F20  the backlight write's status (0 ok; 0xFE skipped, the host sent
+ *           0c first; 0xFF not yet)
+ *   0x3F21  the contrast the splash sent
+ *   0x3F22  the longest frame draw and page send, in TH0 steps of 128 us
+ *
  * 0x00..0x91 is M1's layout apart from byte 0x0E and the version, so the
  * bench decodes the common part once.
  */
@@ -60,7 +72,9 @@
 #include <stdint.h>
 
 #define DEBUG_ADDR 0x3E00
-#if defined(FWA_OUTPUTS)
+#if defined(FWA_SPLASH)
+#define DEBUG_LEN 0x124
+#elif defined(FWA_OUTPUTS)
 #define DEBUG_LEN 0x114
 #elif defined(FWA_INPUTS)
 #define DEBUG_LEN 0xD8
@@ -78,6 +92,9 @@ void debug_inputs_boot(void); /* after inputs_init() */
 #endif
 #ifdef FWA_OUTPUTS
 void debug_outputs(void); /* after ep1_poll() handled a 0c or 0f */
+#endif
+#if defined(FWA_SPLASH) && !defined(FWA_LCD)
+#error "FWA_SPLASH needs FWA_LCD"
 #endif
 
 #endif

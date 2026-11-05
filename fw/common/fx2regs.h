@@ -18,6 +18,8 @@ extern uint8_t fx2_xdata[0x10000];
 #define FX2_XBUF(a) (&fx2_xdata[(a)])
 #define __code
 #define __xdata
+#define __data
+#define __idata
 void host_ep0_arm(uint8_t n); /* the tests capture each EP0 IN packet here */
 #define EP0_ARM(n) host_ep0_arm(n)
 #else
@@ -130,6 +132,9 @@ void host_i2dat_set(uint8_t v);
 extern uint8_t fx2_sfr[256];
 #define IOA (fx2_sfr[0x80])
 #define TCON (fx2_sfr[0x88])
+#define TMOD (fx2_sfr[0x89])
+#define TL0 (fx2_sfr[0x8A])
+#define TH0 (fx2_sfr[0x8C])
 #define IOC (fx2_sfr[0xA0])
 #define IE (fx2_sfr[0xA8])
 #define IOE (fx2_sfr[0xB1])
@@ -138,10 +143,14 @@ extern uint8_t fx2_sfr[256];
 #define OEC (fx2_sfr[0xB4])
 #define OED (fx2_sfr[0xB5])
 #define OEE (fx2_sfr[0xB6])
+#define IOD (fx2_sfr[0xB0])
 #define __interrupt(n)
 #else
 __sfr __at(0x80) IOA;
 __sfr __at(0x88) TCON;
+__sfr __at(0x89) TMOD;
+__sfr __at(0x8A) TL0;
+__sfr __at(0x8C) TH0;
 __sfr __at(0xA0) IOC;
 __sfr __at(0xA8) IE;
 __sfr __at(0xB1) IOE;
@@ -150,11 +159,15 @@ __sfr __at(0xB3) OEB;
 __sfr __at(0xB4) OEC;
 __sfr __at(0xB5) OED;
 __sfr __at(0xB6) OEE;
+__sfr __at(0xB0) IOD;
 #endif
 #define TCON_IT0 0x01  /* INT0 on the falling edge */
 #define TCON_IE0 0x02  /* INT0 seen (hardware clears it when the ISR is entered) */
 #define TCON_IT1 0x04
 #define TCON_IE1 0x08
+#define TCON_TR0 0x10  /* timer 0 runs */
+#define TCON_TF0 0x20  /* timer 0 overflowed (cleared by its ISR, or by hand when polled) */
+#define TMOD_T0_16BIT 0x01 /* timer 0 mode 1: 16 bits, counting CLKOUT / 12 (CKCON.3 = 0, its reset value) */
 #define IE_EX0 0x01
 #define IE_EX1 0x04
 #define IE_EA 0x80

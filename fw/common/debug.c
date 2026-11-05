@@ -5,7 +5,14 @@
 #ifdef FWA_OUTPUTS
 #include "outputs.h"
 #endif
-#if defined(FWA_OUTPUTS)
+#ifdef FWA_SPLASH
+#include "lcd.h"
+#include "splash.h"
+#endif
+#if defined(FWA_SPLASH)
+#include "inputs.h"
+#define DEBUG_VERSION 5
+#elif defined(FWA_OUTPUTS)
 #include "inputs.h"
 #define DEBUG_VERSION 4
 #elif defined(FWA_INPUTS)
@@ -42,6 +49,13 @@ struct fwa_debug {
     uint16_t cmd_0c, cmd_0f;
     uint8_t leds[32];
     uint8_t cfg[11], zero3;
+#endif
+#ifdef FWA_SPLASH
+    uint16_t cmd_08, lcd_bytes;
+    uint8_t lcd_type, lcd_n;
+    uint8_t splash_state, splash_scene;
+    uint16_t splash_frames, ticks;
+    uint8_t backlight, contrast, draw_max, send_max;
 #endif
 };
 
@@ -109,6 +123,14 @@ void debug_boot(char milestone)
     for (i = 0; i < 11; i++)
         dbg.cfg[i] = 0;
     dbg.zero3 = 0;
+#endif
+#ifdef FWA_SPLASH
+    dbg.cmd_08 = dbg.lcd_bytes = 0;
+    dbg.lcd_type = dbg.lcd_n = 0;
+    dbg.splash_state = dbg.splash_scene = 0;
+    dbg.splash_frames = dbg.ticks = 0;
+    dbg.backlight = 0xFF;
+    dbg.contrast = dbg.draw_max = dbg.send_max = 0;
 #endif
 }
 
@@ -186,6 +208,20 @@ void debug_state(void)
     dbg.write_bad = outputs_write_bad;
     dbg.cmd_0c = outputs_cmd_0c;
     dbg.cmd_0f = outputs_cmd_0f;
+#endif
+#ifdef FWA_SPLASH
+    dbg.cmd_08 = lcd_cmd_08;
+    dbg.lcd_bytes = lcd_host_bytes;
+    dbg.lcd_type = lcd_last_type;
+    dbg.lcd_n = lcd_last_n;
+    dbg.splash_state = splash_state;
+    dbg.splash_scene = splash_scene;
+    dbg.splash_frames = splash_frames;
+    dbg.ticks = splash_ticks;
+    dbg.backlight = splash_backlight;
+    dbg.contrast = SPLASH_CONTRAST;
+    dbg.draw_max = splash_draw_max;
+    dbg.send_max = splash_send_max;
 #endif
 }
 

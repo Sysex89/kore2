@@ -52,4 +52,11 @@ void outputs_anim_tick(void);
 uint8_t outputs_cmd_leds(void);
 uint8_t outputs_cmd_config(void);
 
+#ifdef FWA_SPLASH
+/* M5's splash: LED 30 (the LCD backlight) to 63 with one write to 0x26
+ * (20 + LED 16..31, the others 0). Call only after the animation has ended.
+ * Returns the write's status. */
+uint8_t outputs_backlight(void);
+#endif
+
 #endif

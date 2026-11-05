@@ -21,6 +21,10 @@
  * write to the PSoCs from the OUT packet and reply with the echo alone.
  * 00 (raw I2C) stays silent: on stock it reads or writes any address on the
  * bus, the boot EEPROM U101 included.
+ *
+ * With FWA_LCD (M5 on, fw/common/lcd.h): 08 puts its bytes on the LCD bus and
+ * replies with the echo alone. With FWA_SPLASH, any 08 also ends the splash:
+ * the LCD is the host's from then on.
  */
 #include "ep1.h"
 #include "fx2regs.h"
@@ -29,6 +33,12 @@
 #endif
 #ifdef FWA_OUTPUTS
 #include "outputs.h"
+#endif
+#ifdef FWA_LCD
+#include "lcd.h"
+#endif
+#ifdef FWA_SPLASH
+#include "splash.h"
 #endif
 
 uint8_t ep1_auto_io, ep1_auto_analog, ep1_auto_erp;
@@ -102,6 +112,14 @@ uint8_t ep1_poll(void)
         break;
     case 0x0f: /* config: touch sensitivity and the analog masks */
         n = outputs_cmd_config();
+        break;
+#endif
+#ifdef FWA_LCD
+    case 0x08: /* LCD */
+#ifdef FWA_SPLASH
+        splash_stop();
+#endif
+        n = lcd_cmd();
         break;
 #endif
     }
