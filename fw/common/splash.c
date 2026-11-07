@@ -69,135 +69,287 @@ static const __code uint8_t stars[16][3] = {
     {30, 41, 3}, {80, 45, 1}, {10, 50, 2}, {110, 54, 3}, {60, 58, 1}, {35, 61, 2}, {95, 9, 3},   {20, 47, 1},
 };
 
-/* Ripples behind a framed title. */
-static void scene_title(void)
+/* Each scene draws its frame as a list of parts (rings, a box, a text...),
+ * each part a run of items, and draws one item per call, so that splash_tick
+ * can stop between any two. Every item costs at most about 1 ms on the FX2
+ * (measured in ucsim's cycle counts, which matched the unit's in 10.20): a
+ * slice of a ring (ARC_STEPS steps of 8 points) or of a line (LINE_PIXELS),
+ * one character of a text, one page of a cleared box, one box outline, one
+ * vertex of the cube. Every item reads only splash_frames and what items
+ * before it left, so a frame drawn in pieces is the same as one drawn at once.
+ *
+ * part and k say where the frame is: part p, its item k; again is 1 when the
+ * item asked to be called again (SPLASH_ITEM_MORE). */
+#define ARC_STEPS 3
+#define LINE_PIXELS 24
+static __xdata uint8_t part, k, again;
+
+/* A text, one character per item (gfx_text's arguments in its block). */
+#define TEXT_PART(x, y, str, flags) (gfx_x0 = (x), gfx_y0 = (y), gfx_s = (str), gfx_n = (flags), text_part())
+static uint8_t text_part(void)
 {
-    __xdata uint8_t k, r;
-    for (k = 0; k < 4; k++) {
-        r = (uint8_t)(splash_frames * 2 + k * 16) & 63;
-        if (r > 3)
-            gfx_circle(64, 32, r);
-    }
-    gfx_clear(22, 17, 105, 46);
-    gfx_rect(22, 17, 105, 46);
-    gfx_text(28, 20, "KORE 2", GFX_BIG);
-    gfx_text(25, 37, "OPEN FIRMWARE", 0);
+    uint16_t dx = ((uint16_t)k << 2) + ((uint16_t)k << 1); /* k * 6, no multiply */
+    gfx_s += k;
+    if (!*gfx_s)
+        return SPLASH_ITEM_NEXT;
+    if (gfx_n & GFX_BIG)
+        dx <<= 1;
+    gfx_x0 += dx;
+    gfx_n |= GFX_ONE;
+    gfx_text_();
+    return SPLASH_ITEM_DONE;
 }
 
-/* A spinning wireframe cube, and a hello from the 8051. */
-static void scene_cube(void)
+/* A box cleared one page per item (gfx_clear's arguments in its block; y0 >= 0). */
+#define CLEAR_PART(xa, ya, xb, yb) (gfx_x0 = (xa), gfx_y0 = (ya), gfx_x1 = (xb), gfx_y1 = (yb), clear_part())
+static uint8_t clear_part(void)
 {
-    __xdata uint8_t i, a = (uint8_t)(splash_frames * 2), b = (uint8_t)((splash_frames * 3) >> 1);
-    __xdata int8_t sa, ca, sb, cb;
-    __xdata int16_t x, y, z, x1, y1, z1, z2;
-    sa = gfx_sin(a);
-    ca = gfx_cos(a);
-    sb = gfx_sin(b);
-    cb = gfx_cos(b);
-    for (i = 0; i < 8; i++) {
-        x = cube_v[i][0] * 14;
-        y = cube_v[i][1] * 14;
-        z = cube_v[i][2] * 14;
+    int16_t top = (gfx_y0 & ~7) + ((int16_t)k << 3);
+    if (top > gfx_y1)
+        return SPLASH_ITEM_NEXT;
+    if (top > gfx_y0)
+        gfx_y0 = top;
+    if (gfx_y1 > top + 7)
+        gfx_y1 = top + 7;
+    gfx_clear_();
+    return SPLASH_ITEM_DONE;
+}
+
+/* Draws one item and nothing else: a part of one item. */
+#define ONCE(draw) (k ? SPLASH_ITEM_NEXT : ((draw), SPLASH_ITEM_DONE))
+
+/* Ripples behind a framed title. */
+static uint8_t scene_title(void)
+{
+    __xdata uint8_t r;
+    switch (part) {
+    case 0: /* four rings, each in slices */
+        if (k == 4)
+            return SPLASH_ITEM_NEXT;
+        if (!again) {
+            r = (uint8_t)(splash_frames * 2 + k * 16) & 63;
+            if (r <= 3)
+                return SPLASH_ITEM_DONE;
+            gfx_arc_begin(64, 32, r);
+        }
+        return gfx_arc_more(ARC_STEPS) ? SPLASH_ITEM_MORE : SPLASH_ITEM_DONE;
+    case 1:
+        return CLEAR_PART(22, 17, 105, 46);
+    case 2:
+        return ONCE(gfx_rect(22, 17, 105, 46));
+    case 3:
+        return TEXT_PART(28, 20, "KORE 2", GFX_BIG);
+    case 4:
+        return TEXT_PART(25, 37, "OPEN FIRMWARE", 0);
+    }
+    return SPLASH_ITEM_NONE;
+}
+
+/* A spinning wireframe cube, and a hello from the 8051. This and the scroller
+ * are __reentrant so that SDCC keeps their arithmetic's temporaries on the
+ * stack (119 bytes free) instead of in the directly addressable bytes, which
+ * are full. */
+static uint8_t scene_cube(void) __reentrant
+{
+    static __xdata uint8_t a, b;
+    static __xdata int8_t sa, ca, sb, cb;
+    static __xdata int16_t x, y, z, x1, y1, z1, z2;
+    switch (part) {
+    case 0: /* vertex k */
+        if (k == 8)
+            return SPLASH_ITEM_NEXT;
+        a = (uint8_t)(splash_frames * 2);
+        b = (uint8_t)((splash_frames * 3) >> 1);
+        sa = gfx_sin(a);
+        ca = gfx_cos(a);
+        sb = gfx_sin(b);
+        cb = gfx_cos(b);
+        x = cube_v[k][0] * 14;
+        y = cube_v[k][1] * 14;
+        z = cube_v[k][2] * 14;
         x1 = (x * ca - z * sa) >> 7;
         z1 = (x * sa + z * ca) >> 7;
         y1 = (y * cb - z1 * sb) >> 7;
         z2 = (y * sb + z1 * cb) >> 7;
         z2 = z2 < -32 ? 0 : z2 > 31 ? 63 : z2 + 32;
-        cube_x[i] = 40 + ((x1 * persp[z2]) >> 7);
-        cube_y[i] = 32 + ((y1 * persp[z2]) >> 7);
+        cube_x[k] = 40 + ((x1 * persp[z2]) >> 7);
+        cube_y[k] = 32 + ((y1 * persp[z2]) >> 7);
+        return SPLASH_ITEM_DONE;
+    case 1: /* edge k, in slices */
+        if (k == 12)
+            return SPLASH_ITEM_NEXT;
+        if (!again)
+            gfx_line_begin(cube_x[cube_e[k][0]], cube_y[cube_e[k][0]], cube_x[cube_e[k][1]], cube_y[cube_e[k][1]]);
+        return gfx_line_more(LINE_PIXELS) ? SPLASH_ITEM_MORE : SPLASH_ITEM_DONE;
+    case 2:
+        return TEXT_PART(82, 6, "HELLO", 0);
+    case 3:
+        return TEXT_PART(80, 16, "FROM THE", 0);
+    case 4:
+        return TEXT_PART(80, 29, "8051", GFX_BIG);
+    case 5:
+        return TEXT_PART(95, 50, ":-)", 0);
     }
-    for (i = 0; i < 12; i++)
-        gfx_line(cube_x[cube_e[i][0]], cube_y[cube_e[i][0]], cube_x[cube_e[i][1]], cube_y[cube_e[i][1]]);
-    gfx_text(82, 6, "HELLO", 0);
-    gfx_text(80, 16, "FROM THE", 0);
-    gfx_text(80, 29, "8051", GFX_BIG);
-    gfx_text(95, 50, ":-)", 0);
+    return SPLASH_ITEM_NONE;
 }
 
 /* A sine scroller over a starfield, 3 pixels a frame. */
-static void scene_scroll(void)
+static uint8_t scene_scroll(void) __reentrant
 {
-    __xdata uint8_t i, c;
-    __xdata int16_t x, y;
+    static __xdata uint8_t i, c;
+    static __xdata int16_t x, y;
     uint8_t f = (uint8_t)splash_frames;
-    for (i = 0; i < 16; i++) {
-        x = (uint8_t)(stars[i][0] - f * stars[i][2]) & 127;
-        gfx_pset(x, stars[i][1]);
-        if (stars[i][2] == 3)
-            gfx_pset(x + 1, stars[i][1]);
-    }
-    gfx_hline(0, 127, 0);
-    gfx_hline(0, 127, 63);
-    c = scroll_first;
-    for (i = 0; i < 12; i++) {
-        x = (int16_t)(uint8_t)(i * 12) - scroll_off;
+    switch (part) {
+    case 0: /* the stars, 8 an item */
+        if (k == 2)
+            return SPLASH_ITEM_NEXT;
+        for (i = k << 3; i < (k << 3) + 8; i++) {
+            x = (uint8_t)(stars[i][0] - f * stars[i][2]) & 127;
+            gfx_pset(x, stars[i][1]);
+            if (stars[i][2] == 3)
+                gfx_pset(x + 1, stars[i][1]);
+        }
+        return SPLASH_ITEM_DONE;
+    case 1: /* the top line, then the bottom one */
+        if (k == 2)
+            return SPLASH_ITEM_NEXT;
+        gfx_hline(0, 127, k ? 63 : 0);
+        return SPLASH_ITEM_DONE;
+    case 2: /* character k of the twelve on screen */
+        if (k == 12)
+            return SPLASH_ITEM_NEXT;
+        c = scroll_first + k;
+        if (c >= SCROLL_LEN)
+            c -= SCROLL_LEN;
+        x = (int16_t)(uint8_t)(k * 12) - scroll_off;
         y = 25 + ((gfx_sin((uint8_t)(f * 3 + (uint8_t)(x >> 1))) * 14) >> 7);
         gfx_text(x, y, scroll_msg + c, GFX_BIG | GFX_ONE);
-        if (++c == SCROLL_LEN)
-            c = 0;
+        return SPLASH_ITEM_DONE;
+    case 3: /* the frame's last item: move on 3 pixels for the next */
+        if (k)
+            return SPLASH_ITEM_NEXT;
+        scroll_off += 3;
+        if (scroll_off >= 12) {
+            scroll_off -= 12;
+            if (++scroll_first == SCROLL_LEN)
+                scroll_first = 0;
+        }
+        return SPLASH_ITEM_DONE;
     }
-    scroll_off += 3;
-    if (scroll_off >= 12) {
-        scroll_off -= 12;
-        if (++scroll_first == SCROLL_LEN)
-            scroll_first = 0;
-    }
+    return SPLASH_ITEM_NONE;
 }
 
-/* A Lissajous figure that slowly turns. */
-static void scene_lissajous(void)
+/* A Lissajous figure that slowly turns: point liss_a of 64, at the frame's turn. */
+static __xdata int16_t liss_x, liss_y;
+static __xdata uint8_t liss_a;
+static void liss_point(void)
 {
-    __xdata uint8_t a, f = (uint8_t)splash_frames;
-    __xdata int16_t x, y, lx = 0, ly = 0;
-    for (a = 0; a <= 64; a++) {
-        x = 64 + ((gfx_sin((uint8_t)(a * 3 + f)) * 60) >> 7);
-        y = 28 + ((gfx_sin((uint8_t)(a * 2)) * 26) >> 7);
-        if (a)
-            gfx_line(lx, ly, x, y);
-        lx = x;
-        ly = y;
+    liss_x = 64 + ((gfx_sin((uint8_t)(liss_a * 3 + (uint8_t)splash_frames)) * 60) >> 7);
+    liss_y = 28 + ((gfx_sin((uint8_t)(liss_a * 2)) * 26) >> 7);
+}
+
+static uint8_t scene_lissajous(void)
+{
+    __xdata int16_t lx, ly;
+    switch (part) {
+    case 0: /* the segment from point k to point k + 1 (a few pixels each) */
+        if (k == 64)
+            return SPLASH_ITEM_NEXT;
+        liss_a = k;
+        liss_point();
+        lx = liss_x;
+        ly = liss_y;
+        liss_a++;
+        liss_point();
+        gfx_line(lx, ly, liss_x, liss_y);
+        return SPLASH_ITEM_DONE;
+    case 1:
+        return TEXT_PART(13, 57, "SINE OF THE TIMES", 0);
     }
-    gfx_text(13, 57, "SINE OF THE TIMES", 0);
+    return SPLASH_ITEM_NONE;
 }
 
 /* A zooming tunnel with turning spokes. */
-static void scene_tunnel(void)
+static uint8_t scene_tunnel(void)
 {
-    __xdata uint8_t k, s, a, f = (uint8_t)splash_frames;
-    for (k = 0; k < 8; k++) {
+    __xdata uint8_t s, a, f = (uint8_t)splash_frames;
+    switch (part) {
+    case 0: /* box k */
+        if (k == 8)
+            return SPLASH_ITEM_NEXT;
         s = (uint8_t)(f * 2 + k * 8) & 63;
         if (s > 1)
             gfx_rect(64 - s, 32 - (s >> 1), 64 + s, 32 + (s >> 1));
+        return SPLASH_ITEM_DONE;
+    case 1: /* spoke k, in slices */
+        if (k == 4)
+            return SPLASH_ITEM_NEXT;
+        if (!again) {
+            a = f + k * 16;
+            gfx_line_begin(64, 32, 64 + ((gfx_cos(a) * 80) >> 7), 32 + ((gfx_sin(a) * 80) >> 7));
+        }
+        return gfx_line_more(LINE_PIXELS) ? SPLASH_ITEM_MORE : SPLASH_ITEM_DONE;
+    case 2:
+        return CLEAR_PART(28, 21, 99, 42);
+    case 3:
+        return ONCE(gfx_rect(28, 21, 99, 42));
+    case 4:
+        return TEXT_PART(34, 25, "FUNKY", GFX_BIG);
     }
-    for (k = 0; k < 4; k++) {
-        a = f + k * 16;
-        gfx_line(64, 32, 64 + ((gfx_cos(a) * 80) >> 7), 32 + ((gfx_sin(a) * 80) >> 7));
-    }
-    gfx_clear(28, 21, 99, 42);
-    gfx_rect(28, 21, 99, 42);
-    gfx_text(34, 25, "FUNKY", GFX_BIG);
+    return SPLASH_ITEM_NONE;
 }
+
+uint8_t splash_item(void)
+{
+    switch (splash_scene) {
+    case 0:
+        return scene_title();
+    case 1:
+        return scene_cube();
+    case 2:
+        return scene_scroll();
+    case 3:
+        return scene_lissajous();
+    default:
+        return scene_tunnel();
+    }
+}
+
+/* Moves on after splash_item returned r (not SPLASH_ITEM_NONE). */
+static void item_drawn(uint8_t r)
+{
+    again = r == SPLASH_ITEM_MORE;
+    if (r == SPLASH_ITEM_DONE)
+        k++;
+    else if (r == SPLASH_ITEM_NEXT) {
+        part++;
+        k = 0;
+    }
+}
+
+static void frame_start(void)
+{
+    part = 0;
+    k = 0;
+    again = 0;
+}
+
+#ifdef FX2_HOST_TEST
+uint8_t splash_test_item_steps;
+#define ITEM_CLOCK() (TH0 += splash_test_item_steps)
 
 void splash_draw(uint8_t s)
 {
-    switch (s) {
-    case 0:
-        scene_title();
-        break;
-    case 1:
-        scene_cube();
-        break;
-    case 2:
-        scene_scroll();
-        break;
-    case 3:
-        scene_lissajous();
-        break;
-    default:
-        scene_tunnel();
-        break;
-    }
+    uint8_t r, keep = splash_scene;
+    splash_scene = s;
+    frame_start();
+    while ((r = splash_item()) != SPLASH_ITEM_NONE)
+        item_drawn(r);
+    splash_scene = keep;
 }
+#else
+#define ITEM_CLOCK()
+#endif
 
 /* ---- the state machine ---- */
 
@@ -231,7 +383,8 @@ static void backlight(void)
 
 void splash_tick(void)
 {
-    uint8_t i, t0, dt;
+    uint8_t i, r, dt;
+    __xdata uint8_t t0; /* lives across calls: XDATA, not one of the few direct bytes */
     __xdata uint8_t *p;
     if (TIMER0_OVERFLOWED()) {
         TIMER0_ACK();
@@ -273,16 +426,28 @@ void splash_tick(void)
         }
         break;
     case SPLASH_IDLE:
-        if ((uint16_t)(splash_ticks - mark) >= SPLASH_FRAME_TICKS) {
-            mark = splash_ticks;
-            t0 = TH0;
-            splash_draw(splash_scene);
-            dt = TH0 - t0;
-            if (dt > splash_draw_max)
-                splash_draw_max = dt;
-            page = 0;
-            splash_state = SPLASH_SEND;
-        }
+        if ((uint16_t)(splash_ticks - mark) < SPLASH_FRAME_TICKS)
+            break;
+        mark = splash_ticks;
+        frame_start();
+        splash_state = SPLASH_DRAW;
+        /* the frame's first items in this pass */
+        /* fall through */
+    case SPLASH_DRAW:
+        t0 = TH0;
+        do {
+            r = splash_item();
+            if (r == SPLASH_ITEM_NONE) {
+                page = 0;
+                splash_state = SPLASH_SEND;
+                break;
+            }
+            item_drawn(r);
+            ITEM_CLOCK();
+        } while ((uint8_t)(TH0 - t0) < SPLASH_PASS_STEPS);
+        dt = TH0 - t0;
+        if (dt > splash_draw_max)
+            splash_draw_max = dt;
         break;
     case SPLASH_SEND:
         t0 = TH0;

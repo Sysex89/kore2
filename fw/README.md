@@ -19,14 +19,14 @@ Detail, acceptance tests, risks and open decisions for each milestone: [`MILESTO
 | M2 | EP1 core: stock's dispatcher, cmds `01`, `05`, `09`, `0b` (`m2/m2.c`, `common/ep1.c`) | passed on the tester's unit (2026-11-03); `snd-usb-caiaq` binds to it |
 | M3 | Inputs: I2C reads of `0x24`/`0x23`/`0x27`, reports `04`/`02`/`03`, commands `02`..`04` (`m3/m3.c`, `common/i2c.c`, `common/inputs.c`) | passed on the tester's unit (2026-11-03) |
 | M4 | Outputs: LEDs `0c`, config `0f`, power-up config, startup animation; the first PSoC writes (`m4/m4.c`, `common/outputs.c`) | passed on the tester's unit (2026-11-05); the LED map holds for all 32 indices; the 2026-11-07 build passed again |
-| M5 | LCD: stock's reset and cmd `08` on Port D / PC0..PC4, plus fw-A's own splash until the host's first `08` (`m5/m5.c`, `common/lcd.c`, `common/gfx.c`, `common/splash.c`) | passed on the tester's unit (2026-11-07, notes 10.20), after a startup fix (notes 10.19); the first build did not come back after the load (2026-11-06, notes 10.18) |
+| M5 | LCD: stock's reset and cmd `08` on Port D / PC0..PC4, plus fw-A's own splash until the host's first `08` (`m5/m5.c`, `common/lcd.c`, `common/gfx.c`, `common/splash.c`) | passed on the tester's unit (2026-11-07, notes 10.20), after a startup fix (notes 10.19); the first build did not come back after the load (2026-11-06, notes 10.18). Since then the splash draws in slices of about 1 ms (MILESTONES M5), not yet on the unit |
 | M6 | MIDI UART, cmds `06`/`07` | not started |
 
 ### Tested images
 
 Later milestones may change `common/`, and with it the images of milestones already tested. The tested image stays in git: check out the commit below and `make -C fw` rebuilds it. A commit that changes a tested image says so.
 
-Commit `8e67c31` (2026-11-07) changed every image from M1 on: `common/usb.c` puts stock's sync delay after EP0's byte count, and `common/inputs.c` and `common/splash.c` write TCON's bits one at a time (notes 10.19). M4 and M5 were run on the unit from that commit (the last two rows); M1, M2 and M3 have not been run since and differ from their tested builds.
+Commit `8e67c31` (2026-11-07) changed every image from M1 on: `common/usb.c` puts stock's sync delay after EP0's byte count, and `common/inputs.c` and `common/splash.c` write TCON's bits one at a time (notes 10.19). M4 and M5 were run on the unit from that commit (the last two rows); M1, M2 and M3 have not been run since and differ from their tested builds. After it, the splash drawn in slices changed M5's image again (MILESTONES M5).
 
 | Image | Tested on the unit | Built from commit | Size | md5 of the `.ihx` |
 |---|---|---|---|---|

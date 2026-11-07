@@ -401,6 +401,47 @@ static void test_splash_frames(void)
     }
 }
 
+/* Each scene drawn over passes, TH0 advancing one step per item: the same
+ * frame as drawn at once, nothing on the bus meanwhile, and no pass past the
+ * budget. The scroller moves 3 pixels a draw, so it is compared by size. */
+static void test_splash_slices(void)
+{
+    static uint8_t ref[1024];
+    boot();
+    for (int i = 0; i < 200 && splash_state != SPLASH_IDLE; i++) {
+        tick();
+        splash_tick();
+    }
+    for (int s = 0; s < SPLASH_SCENES; s++) {
+        splash_scene = (uint8_t)s;
+        splash_frames = 37;
+        memset(gfx_fb, 0, 1024);
+        splash_draw((uint8_t)s);
+        memcpy(ref, gfx_fb, 1024);
+        memset(gfx_fb, 0, 1024);
+        splash_test_item_steps = 1;
+        splash_draw_max = 0;
+        int passes = 0, quiet = 1;
+        bus_reset();
+        for (int i = 0; i < 500 && splash_state != SPLASH_SEND; i++) {
+            if (splash_state == SPLASH_IDLE)
+                tick(); /* until the frame's ticks have come */
+            splash_tick();
+            passes += splash_state != SPLASH_IDLE; /* a pass that drew */
+            quiet &= nbus == 0;
+        }
+        splash_test_item_steps = 0;
+        int same = s == 2 ? fb_count(gfx_fb) > 150 && abs(fb_count(gfx_fb) - fb_count(ref)) < 200
+                          : !memcmp(ref, gfx_fb, 1024);
+        CHECK(splash_state == SPLASH_SEND && passes >= 2 && quiet && same && splash_draw_max == SPLASH_PASS_STEPS,
+              "scene %d over %d passes, %d steps each at most: %s, nothing on the bus", s, passes, splash_draw_max,
+              same ? "the frame drawn at once" : "DIFFERS from the frame drawn at once");
+        for (int p = 0; p < 8 && splash_state == SPLASH_SEND; p++)
+            splash_tick();
+        CHECK(splash_state == SPLASH_IDLE && splash_frames == 38, "then sent, and the frame counted");
+    }
+}
+
 static void test_backlight(void)
 {
     boot();
@@ -488,6 +529,30 @@ static void test_gfx(void)
             if (fb_pixel(gfx_fb, x, y) && (unsigned)(128 - x) < 128 && !fb_pixel(gfx_fb, 128 - x, y))
                 sym = 0;
     CHECK(sym, "circle: mirror-symmetric about its centre");
+    static uint8_t whole[1024];
+    memcpy(whole, gfx_fb, 1024);
+    memset(gfx_fb, 0, 1024);
+    int calls = 0;
+    gfx_arc_begin(64, 32, 20);
+    while (gfx_arc_more(3) && calls < 100)
+        calls++;
+    CHECK(!memcmp(whole, gfx_fb, 1024) && calls == 4, "circle in slices of 3 steps: the same pixels, %d more calls",
+          calls);
+    memset(gfx_fb, 0, 1024);
+    gfx_arc_begin(64, 32, 0);
+    CHECK(!gfx_arc_more(1) && fb_count(gfx_fb) == 1, "radius 0: one point, done in one step");
+
+    memset(gfx_fb, 0, 1024);
+    gfx_rect(-5, 60, 3, 70);
+    CHECK(fb_count(gfx_fb) == 4 + 3 && fb_pixel(gfx_fb, 0, 60) && fb_pixel(gfx_fb, 3, 63) && !fb_pixel(gfx_fb, 0, 61),
+          "rect off the left and the bottom: the visible top and right side only (%d)", fb_count(gfx_fb));
+    memset(gfx_fb, 0, 1024);
+    gfx_rect(120, -3, 140, 2);
+    CHECK(fb_count(gfx_fb) == 8 + 2 && fb_pixel(gfx_fb, 127, 2) && fb_pixel(gfx_fb, 120, 0) && fb_pixel(gfx_fb, 120, 1),
+          "rect off the right and the top: the bottom and the left side (%d)", fb_count(gfx_fb));
+    memset(gfx_fb, 0, 1024);
+    gfx_rect(10, 7, 12, 7);
+    CHECK(fb_count(gfx_fb) == 3, "rect one row high: one line (%d)", fb_count(gfx_fb));
 
     memset(gfx_fb, 0, 1024);
     gfx_text(0, 0, "A", 0);
@@ -574,6 +639,7 @@ int main(int argc, char **argv)
     test_cmd08();
     test_splash_init();
     test_splash_frames();
+    test_splash_slices();
     test_backlight();
     printf("test_lcd: %d checks, %d failed\n", checks, fails);
     return fails ? 1 : 0;

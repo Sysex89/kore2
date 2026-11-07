@@ -20,6 +20,7 @@ extern uint8_t fx2_xdata[0x10000];
 #define __xdata
 #define __data
 #define __idata
+#define __reentrant
 void host_ep0_arm(uint8_t n); /* the tests capture each EP0 IN packet here */
 #define EP0_ARM(n) host_ep0_arm(n)
 #else

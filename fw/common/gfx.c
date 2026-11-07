@@ -132,41 +132,91 @@ void gfx_hline_(void)
         *p++ |= m;
 }
 
-void gfx_line_(void)
+/* The line's state between slices (gfx_line_more). */
+static __xdata int16_t ln_x, ln_y, ln_x1, ln_y1, ln_dx, ln_dy, ln_err;
+static __xdata int8_t ln_sx, ln_sy;
+
+void gfx_line_begin_(void)
 {
-    int16_t dx, dy, err, e2;
-    int8_t sx, sy;
-    dx = gfx_x1 > gfx_x0 ? gfx_x1 - gfx_x0 : gfx_x0 - gfx_x1;
-    dy = gfx_y1 > gfx_y0 ? gfx_y0 - gfx_y1 : gfx_y1 - gfx_y0;
-    err = dx + dy;
-    sx = gfx_x0 < gfx_x1 ? 1 : -1;
-    sy = gfx_y0 < gfx_y1 ? 1 : -1;
-    for (;;) {
-        PSET(gfx_x0, gfx_y0);
-        if (gfx_x0 == gfx_x1 && gfx_y0 == gfx_y1)
+    ln_x = gfx_x0;
+    ln_y = gfx_y0;
+    ln_x1 = gfx_x1;
+    ln_y1 = gfx_y1;
+    ln_dx = gfx_x1 > gfx_x0 ? gfx_x1 - gfx_x0 : gfx_x0 - gfx_x1;
+    ln_dy = gfx_y1 > gfx_y0 ? gfx_y0 - gfx_y1 : gfx_y1 - gfx_y0;
+    ln_err = ln_dx + ln_dy;
+    ln_sx = gfx_x0 < gfx_x1 ? 1 : -1;
+    ln_sy = gfx_y0 < gfx_y1 ? 1 : -1;
+}
+
+uint8_t gfx_line_more_(void)
+{
+    int16_t x = ln_x, y = ln_y, x1 = ln_x1, y1 = ln_y1, dx = ln_dx, dy = ln_dy, err = ln_err, e2;
+    int8_t sx = ln_sx, sy = ln_sy;
+    uint8_t n = gfx_n, more = 1;
+    while (n--) {
+        PSET(x, y);
+        if (x == x1 && y == y1) {
+            more = 0;
             break;
+        }
         e2 = err + err;
         if (e2 >= dy) {
             err += dy;
-            gfx_x0 += sx;
+            x += sx;
         }
         if (e2 <= dx) {
             err += dx;
-            gfx_y0 += sy;
+            y += sy;
         }
     }
+    ln_x = x;
+    ln_y = y;
+    ln_err = err;
+    return more;
 }
 
 void gfx_rect_(void)
 {
-    int16_t x, y;
-    for (x = gfx_x0; x <= gfx_x1; x++) {
-        PSET(x, gfx_y0);
-        PSET(x, gfx_y1);
-    }
-    for (y = gfx_y0 + 1; y < gfx_y1; y++) {
-        PSET(gfx_x0, y);
-        PSET(gfx_x1, y);
+    __xdata uint8_t *p;
+    uint8_t m, n, y, e, side;
+    int16_t x0, x1, a, b, xs;
+    /* the sides, rows y0 + 1 .. y1 - 1: one byte per page, its rows masked in */
+    a = gfx_y0 + 1;
+    b = gfx_y1 - 1;
+    if (a < 0)
+        a = 0;
+    if (b >= GFX_H)
+        b = GFX_H - 1;
+    if (a <= b)
+        for (side = 0; side < 2; side++) {
+            xs = side ? gfx_x1 : gfx_x0;
+            if ((uint16_t)xs >= GFX_W)
+                continue;
+            for (y = (uint8_t)a;; y = e + 1) {
+                e = y | 7;
+                if (e > (uint8_t)b)
+                    e = (uint8_t)b;
+                m = (uint8_t)(0xFF << (y & 7)) & (uint8_t)(0xFF >> (7 - (e & 7)));
+                gfx_fb[((y & 0x38) << 4) | (uint8_t)xs] |= m;
+                if (e == (uint8_t)b)
+                    break;
+            }
+        }
+    /* top and bottom, a byte a column (gfx_hline's loop, inline so this stays a leaf) */
+    x0 = gfx_x0 < 0 ? 0 : gfx_x0;
+    x1 = gfx_x1 >= GFX_W ? GFX_W - 1 : gfx_x1;
+    if (x0 > x1)
+        return;
+    for (a = gfx_y0;; a = gfx_y1) {
+        if ((uint16_t)a < GFX_H) {
+            p = gfx_fb + ((((uint8_t)a & 0x38) << 4) | (uint8_t)x0);
+            m = bit_of[(uint8_t)a & 7];
+            for (n = (uint8_t)(x1 - x0) + 1; n; n--)
+                *p++ |= m;
+        }
+        if (a == gfx_y1)
+            break;
     }
 }
 
@@ -191,16 +241,28 @@ void gfx_clear_(void)
     }
 }
 
-void gfx_circle_(void)
+/* The circle's state between slices (gfx_arc_more). */
+static __xdata int16_t arc_cx, arc_cy, arc_x, arc_y, arc_err;
+
+void gfx_arc_begin_(void)
 {
-    int16_t x = gfx_n, y = 0, err = 1 - (int16_t)gfx_n, px, py;
-    uint8_t k;
-    while (x >= y) {
+    arc_cx = gfx_x0;
+    arc_cy = gfx_y0;
+    arc_x = gfx_n;
+    arc_y = 0;
+    arc_err = 1 - (int16_t)gfx_n;
+}
+
+uint8_t gfx_arc_more_(void)
+{
+    int16_t x = arc_x, y = arc_y, err = arc_err, cx = arc_cx, cy = arc_cy, px, py;
+    uint8_t k, n = gfx_n;
+    while (n-- && x >= y) {
         for (k = 0; k < 8; k++) { /* the eight octants */
             px = k & 4 ? y : x;
             py = k & 4 ? x : y;
-            px = k & 1 ? gfx_x0 - px : gfx_x0 + px;
-            py = k & 2 ? gfx_y0 - py : gfx_y0 + py;
+            px = k & 1 ? cx - px : cx + px;
+            py = k & 2 ? cy - py : cy + py;
             PSET(px, py);
         }
         y++;
@@ -211,6 +273,10 @@ void gfx_circle_(void)
             err += (y - x) + (y - x) + 1;
         }
     }
+    arc_x = x;
+    arc_y = y;
+    arc_err = err;
+    return x >= y;
 }
 
 void gfx_text_(void)

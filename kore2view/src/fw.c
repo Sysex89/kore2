@@ -27,6 +27,9 @@
 #define EP1_QUIET_MS 150 /* a reply comes within microseconds; this much silence means none */
 #define EP1_BURST 20
 #define EP1_MAXREP 4
+/* M5: the longest splash drawing pass allowed, in TH0 steps of 128 us: 4.0 ms,
+ * about one 33-byte I2C read at 100 kHz, which stock's main loop also does */
+#define M5_DRAW_PASS_MAX 31
 #define LISTEN_MS 5000 /* M3: reports at rest; stock sends 04 about every 1.0 s and 03 every 1.18 s (notes 10.6) */
 #define WALK_MS 600    /* M4: each LED alone this long */
 #define WALK_ALL_MS 2000
@@ -624,7 +627,8 @@ static void log_dbg_block(fw_worker *w, const uint8_t *d)
     wlog(w, "%s outputs: last 0f config%s", tag, hex);
     if (d[0x0F] < 5)
         return;
-    static const char *const states[] = {"init", "init wait 1", "init wait 2", "clearing", "idle", "sending", "the host's"};
+    static const char *const states[] = {"init",    "init wait 1", "init wait 2", "clearing",
+                                         "idle",    "sending",     "the host's",  "drawing"};
     char bl[24];
     if (d[0x120] == 0xFF)
         snprintf(bl, sizeof bl, "not yet");
@@ -634,9 +638,9 @@ static void log_dbg_block(fw_worker *w, const uint8_t *d)
         snprintf(bl, sizeof bl, "status %u", d[0x120]);
     wlog(w, "%s lcd: 08 x%u, %u bytes on the bus, last 08 type %02x n %u", tag, le16(d + 0x114), le16(d + 0x116),
          d[0x118], d[0x119]);
-    wlog(w, "%s lcd: splash %s, scene %u, %u frames, %u ticks; backlight %s; contrast %u; longest draw %.1f ms, "
+    wlog(w, "%s lcd: splash %s, scene %u, %u frames, %u ticks; backlight %s; contrast %u; longest drawing pass %.1f ms, "
             "page send %.1f ms",
-         tag, d[0x11A] < 7 ? states[d[0x11A]] : "?", d[0x11B], le16(d + 0x11C), le16(d + 0x11E), bl, d[0x121],
+         tag, d[0x11A] < 8 ? states[d[0x11A]] : "?", d[0x11B], le16(d + 0x11C), le16(d + 0x11E), bl, d[0x121],
          d[0x122] * 0.128, d[0x123] * 0.128);
 }
 
@@ -1544,10 +1548,17 @@ static void m3_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, con
                  * frames by then, and the backlight went on when the animation ended */
                 int lcd_ok = d[0x0F] >= 5 && le16(d + 0x114) == 1 && le16(d + 0x116) == 0 && d[0x11A] == 6 &&
                              le16(d + 0x11C) > 0 && d[0x120] == 0;
+                /* and no drawing pass held up the main loop for long (the first M5 drew
+                 * a whole frame in one pass, up to 26.9 ms; FIRMWARE_NOTES 10.20) */
+                int pass_ok = d[0x122] <= M5_DRAW_PASS_MAX;
                 if (!lcd_ok)
                     wlog(w, "M5: the debug block's LCD part is not what the bench expects (see the lcd lines above)");
-                set_check(w, c_peek, ok && wr_ok && got_leds && got_cfg && lcd_ok ? CK_PASS : CK_FAIL,
-                          "wr %u err %u; frames %u bl %u", le16(d + 0xE0), d[0xDF], le16(d + 0x11C), d[0x120]);
+                if (!pass_ok)
+                    wlog(w, "M5: a drawing pass took %.1f ms, more than %.1f ms", d[0x122] * 0.128,
+                         M5_DRAW_PASS_MAX * 0.128);
+                set_check(w, c_peek, ok && wr_ok && got_leds && got_cfg && lcd_ok && pass_ok ? CK_PASS : CK_FAIL,
+                          "wr %u err %u; frames %u; draw %.1f ms", le16(d + 0xE0), d[0xDF], le16(d + 0x11C),
+                          d[0x122] * 0.128);
             }
         }
     }

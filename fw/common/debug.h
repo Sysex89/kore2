@@ -55,13 +55,14 @@
  *   0x3F14  commands 08 handled (u16 LE); 0x3F16 bytes they put on the LCD
  *           bus (u16 LE)
  *   0x3F18  the last 08's type and n bytes (EP1OUTBUF[1], [2]), as received
- *   0x3F1A  splash state (fw/common/splash.h: 4 idle, 5 sending, 6 the host's),
+ *   0x3F1A  splash state (fw/common/splash.h: 4 idle, 5 sending, 6 the host's, 7 drawing),
  *           scene 0..4
  *   0x3F1C  splash frames sent (u16 LE); 0x3F1E timer 0 ticks of 32.768 ms (u16 LE)
  *   0x3F20  the backlight write's status (0 ok; 0xFE skipped, the host sent
  *           0c first; 0xFF not yet)
  *   0x3F21  the contrast the splash sent
- *   0x3F22  the longest frame draw and page send, in TH0 steps of 128 us
+ *   0x3F22  the longest drawing pass and page send, in TH0 steps of 128 us
+ *           (in M5 as first run on the unit, 8e67c31: a whole frame's draw)
  *
  * 0x00..0x91 is M1's layout apart from byte 0x0E and the version, so the
  * bench decodes the common part once.

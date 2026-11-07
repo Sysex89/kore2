@@ -75,8 +75,7 @@ RD_PARM, WR_PARM = symbol("_i2c_read_PARM_2"), symbol("_i2c_write_PARM_2")
 ANIM_END = find_insn(os.path.join(BUILD, "outputs.rst"), r"mov\s+_outputs_anim_done,#0x01")
 LCD_WR, LCD_PARM = symbol("_lcd_write"), symbol("_lcd_write_PARM_2")
 LCD_RET = first_ret_after(os.path.join(BUILD, "lcd.rst"), "_lcd_write")
-DRAW = symbol("_splash_draw")
-DRAWN = find_call(os.path.join(BUILD, "splash.rst"), "splash_draw") + 3  # back in splash_tick
+DRAW = symbol("_splash_item")  # a frame's items; the first call starts the first frame
 
 
 def jump_target(rst, pattern):
@@ -99,7 +98,7 @@ USBCS, EP1OUTBC, EP1INBC, EP1OUTCS, EP1INCS = 0xE680, 0xE68D, 0xE68F, 0xE6A1, 0x
 EP1OUTBUF, EP1INBUF = 0xE780, 0xE7C0
 DPL, IOC, IOD, OEC, OED, TMOD, TCON = 0x82, 0xA0, 0xB0, 0xB4, 0xB5, 0x89, 0x88
 BUSY, UNTOUCHED = 0x02, 0xEE
-SPLASH_IDLE, SPLASH_HOST = 4, 6
+SPLASH_IDLE, SPLASH_SEND, SPLASH_HOST, SPLASH_DRAW = 4, 5, 6, 7
 CONTRAST = 45
 STUB, LOGP, LOG = 0x7000, 0x7FFE, 0x8000
 
@@ -297,9 +296,12 @@ want = bytes([0x20] + [0] * 14 + [0x3F, 0])
 report(writes == [(0x4C, want)],
        f"backlight: one write to 0x26, LED 30 at 3f ({' | '.join(f'{a:02x}: ' + d.hex(' ') for a, d in writes) or 'none'})")
 
-# ---- a whole frame: the buffer as drawn, then the bytes sent ----
+# ---- a whole frame, drawn over several passes: the buffer as drawn, then the bytes sent ----
 run_to(DRAW)
-pc = run_to(DRAWN)
+passes = 0
+while mem(STATE, 1)[0] != SPLASH_SEND and passes < 2000:  # at LOOP_END, before this pass's splash_tick
+    run_to(LOOP_END)
+    passes += 1
 fb = bytes(mem(FB, 1024))
 log_reset()
 cmd(f"break {DRAW:#x}")
@@ -311,7 +313,8 @@ for p in range(8):
     page = lg[p * 131:(p + 1) * 131]
     ok &= [(a, b) for a, b, _ in page[:3]] == [(0, 0xB0 | p), (0, 0x10), (0, 0x04)] and \
           all(a == 1 for a, _, _ in page[3:]) and bytes(b for _, b, _ in page[3:]) == fb[p * 128:(p + 1) * 128]
-report(ok and pc == DRAWN and any(fb),
+report(passes >= 2, f"the frame is drawn over {passes} main-loop passes")
+report(ok and any(fb),
        f"frame {le16x(FRAMES)}: 8 pages of B<p> 10 04 (column 4) and the 128 bytes drawn "
        f"({sum(bin(x).count('1') for x in fb)} pixels lit, {len(lg)} bytes)")
 
@@ -353,7 +356,7 @@ d = mem(0x3E00, 0x124)
 le16 = lambda o: d[o] | d[o + 1] << 8
 print("debug block 0x3e00:", bytes(d[:16]).hex(' '), "| lcd", bytes(d[0x114:0x124]).hex(' '))
 draw_ms, send_ms = d[0x122] * 256 * 4 / 24000, d[0x123] * 256 * 4 / 24000
-print(f"     longest draw {d[0x122]} TH0 steps here, longest page send {d[0x123]}: about {draw_ms:.1f} ms and "
+print(f"     longest drawing pass {d[0x122]} TH0 steps here, longest page send {d[0x123]}: about {draw_ms:.1f} ms and "
       f"{send_ms:.1f} ms of FX2 time if its cycle counts match ucsim's")
 checks = [
     (bytes(d[:4]) == b"K2M5", "magic K2M5"), (d[0x0F] == 5, "layout version 5"),
@@ -366,6 +369,9 @@ checks = [
     (d[0x120] == 0, f"backlight status {d[0x120]:02x}"),
     (d[0x121] == CONTRAST, f"contrast {d[0x121]}"),
     (0 < d[0x122] and 0 < d[0x123], f"draw and send times measured ({d[0x122]}, {d[0x123]})"),
+    # a pass ends after the item that reaches the budget (8 steps here, 2048 cycles); no item
+    # costs more than about 9,000 cycles (MILESTONES M5), so no pass should pass about 44 steps
+    (d[0x122] <= 44, f"longest drawing pass {d[0x122]} steps, about {draw_ms:.1f} ms of FX2 time (at most 44 steps)"),
 ]
 for ok, what in checks:
     print(f"{'ok  ' if ok else 'FAIL'} debug block: {what}")
