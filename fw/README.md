@@ -8,6 +8,8 @@ Tests without a device: `make -C fw test` (the USB, EP1, input, output and LCD c
 
 Layout: `common/` is shared by the images from M1 on (registers, USB/EP0, descriptors, delays; from M2 on also EP1 and the debug block; from M3 on I2C reads and the inputs, switched on by `FWA_INPUTS`; from M4 on I2C writes, the LEDs, the config and the startup animation, switched on by `FWA_OUTPUTS`; from M5 on the LCD bus and command `08` (`FWA_LCD`) and the splash with its drawing kit (`FWA_SPLASH`)); `m0/` to `m5/` are the images; `tests/` the host and simulator tests. Each clone image reports `bcdDevice` `0xA000` + its milestone.
 
+One rule for every image, found on 2026-11-07: **no initialised `__xdata` or `__pdata` variables** (set them in code). SDCC's startup copies initial values through P2 and `MOVX @Ri`, and the FX2 has no P2: SFR `0xA0` is IOC and `MOVX @Ri` addresses through MPAGE, so the copy writes Port C and page 0 of the code instead. The Makefile fails a link whose map has a non-empty `XINIT` or `PSEG` (`docs/FIRMWARE_NOTES.md` 10.19).
+
 Detail, acceptance tests, risks and open decisions for each milestone: [`MILESTONES.md`](MILESTONES.md).
 
 | Milestone | Content | Status |
@@ -17,12 +19,14 @@ Detail, acceptance tests, risks and open decisions for each milestone: [`MILESTO
 | M2 | EP1 core: stock's dispatcher, cmds `01`, `05`, `09`, `0b` (`m2/m2.c`, `common/ep1.c`) | passed on the tester's unit (2026-11-03); `snd-usb-caiaq` binds to it |
 | M3 | Inputs: I2C reads of `0x24`/`0x23`/`0x27`, reports `04`/`02`/`03`, commands `02`..`04` (`m3/m3.c`, `common/i2c.c`, `common/inputs.c`) | passed on the tester's unit (2026-11-03) |
 | M4 | Outputs: LEDs `0c`, config `0f`, power-up config, startup animation; the first PSoC writes (`m4/m4.c`, `common/outputs.c`) | passed on the tester's unit (2026-11-05); the LED map holds for all 32 indices |
-| M5 | LCD: stock's reset and cmd `08` on Port D / PC0..PC4, plus fw-A's own splash until the host's first `08` (`m5/m5.c`, `common/lcd.c`, `common/gfx.c`, `common/splash.c`) | built and tested offline; the bytes it writes await the owner's review (MILESTONES.md M5) |
+| M5 | LCD: stock's reset and cmd `08` on Port D / PC0..PC4, plus fw-A's own splash until the host's first `08` (`m5/m5.c`, `common/lcd.c`, `common/gfx.c`, `common/splash.c`) | built and tested offline; on the unit (2026-11-06) it did not come back after the load (notes 10.18, A10); a startup bug found offline on 2026-11-07 is fixed (notes 10.19), the fixed image not yet run on the unit |
 | M6 | MIDI UART, cmds `06`/`07` | not started |
 
 ### Tested images
 
 Later milestones may change `common/`, and with it the images of milestones already tested. The tested image stays in git: check out the commit below and `make -C fw` rebuilds it. A commit that changes a tested image says so.
+
+Since 2026-11-07 every image differs from its tested build: `common/usb.c` puts stock's sync delay after EP0's byte count, and `common/inputs.c` and `common/splash.c` write TCON's bits one at a time (notes 10.19). Run M4 again before using it as the reference for M5.
 
 | Image | Tested on the unit | Built from commit | Size | md5 of the `.ihx` |
 |---|---|---|---|---|

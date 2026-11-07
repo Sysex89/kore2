@@ -442,31 +442,45 @@ static int image_bcd(const k2_image *im)
 /* Every fw-A image reports 0xA0nn (fw/common/desc.h); stock reports 0x0008 or 0x000A. */
 static int is_clone_bcd(unsigned bcd) { return (bcd >> 8) == 0xA0; }
 
-/* Waits for the device to come back on a new address with the clone's bcdDevice. */
+/* Waits for the device to come back on a new address with the clone's
+ * bcdDevice, polling every 200 ms. Every change on the bus meanwhile is
+ * logged with its time since the release (the device going, a device
+ * appearing, an address changing), so a clone that never comes back leaves a
+ * timeline: the old firmware disconnects within milliseconds of the release,
+ * and an attempt the host gives up on never shows up at all. */
 static k2_fx2 *wait_clone(fw_worker *w, const k2_fx2_info *old, unsigned bcd, k2_fx2_info *now, unsigned *ms)
 {
     Uint64 t0 = SDL_GetTicks();
-    k2_fx2_info last = {0};
-    int seen = 0;
+    k2_fx2_info last = *old; /* what the bus showed when last logged */
+    int present = 1;         /* the old device was there when the loader released it */
     while (!quitting(w) && SDL_GetTicks() - t0 < REENUM_MS) {
         k2_fx2_info in;
         k2_fx2 *f = k2_fx2_open(&in, NULL);
+        unsigned t = (unsigned)(SDL_GetTicks() - t0);
         if (f) {
             if (in.bcd_device == bcd && (in.bus != old->bus || in.address != old->address)) {
                 *now = in;
-                *ms = (unsigned)(SDL_GetTicks() - t0);
+                *ms = t;
                 return f;
             }
+            if (!present || in.bcd_device != last.bcd_device || in.bus != last.bus || in.address != last.address)
+                wlog(w, "clone: +%u ms: 17cc:4712 on the bus as bcdDevice 0x%04x, bus %u address %u", t,
+                     in.bcd_device, in.bus, in.address);
+            present = 1;
             last = in;
-            seen = 1;
             k2_fx2_close(f);
+        } else if (present) {
+            wlog(w, "clone: +%u ms: no 17cc:4712 on the bus (was bcdDevice 0x%04x, bus %u address %u)", t,
+                 last.bcd_device, last.bus, last.address);
+            present = 0;
         }
         SDL_Delay(200);
     }
-    if (seen)
-        wlog(w, "clone: last seen: bcdDevice 0x%04x, bus %u address %u", last.bcd_device, last.bus, last.address);
+    if (present)
+        wlog(w, "clone: not back within %u ms; the bus still shows bcdDevice 0x%04x, bus %u address %u", REENUM_MS,
+             last.bcd_device, last.bus, last.address);
     else
-        wlog(w, "clone: the device did not come back at all");
+        wlog(w, "clone: not back within %u ms; no 17cc:4712 on the bus", REENUM_MS);
     return NULL;
 }
 

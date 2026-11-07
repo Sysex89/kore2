@@ -17,9 +17,12 @@
 #define COLUMN_OFFSET 4 /* visible column 0 is controller column 4 (NI's blit) */
 #define LCD_RAM_COLUMNS 132
 
-__xdata uint8_t splash_state = SPLASH_HOST, splash_scene;
+/* All set by splash_init, none initialised here: SDCC would copy initial
+ * values at startup through P2 and MOVX @Ri, which on the FX2 write IOC and
+ * page 0 instead of XDATA (fx2regs.h; found 2026-11-07, FIRMWARE_NOTES 10.19). */
+__xdata uint8_t splash_state, splash_scene;
 __xdata uint16_t splash_frames, splash_ticks;
-__xdata uint8_t splash_backlight = 0xFF;
+__xdata uint8_t splash_backlight;
 __xdata uint8_t splash_draw_max, splash_send_max;
 
 static __xdata uint16_t mark; /* the tick a wait or a frame started at */
@@ -27,12 +30,10 @@ static __xdata uint8_t page, scene_frame;
 
 #ifdef FX2_HOST_TEST
 #define TIMER0_OVERFLOWED() (TCON & TCON_TF0)
-#define TIMER0_ACK() (TCON &= (uint8_t)~TCON_TF0)
 #else
-__sbit __at(0x8D) TF0; /* TCON.5 */
 #define TIMER0_OVERFLOWED() TF0
-#define TIMER0_ACK() (TF0 = 0) /* clr bit: leaves IE0/IE1 alone */
 #endif
+#define TIMER0_ACK() TCON_CLR(TF0) /* a bit write (clr, or jbc with the test): leaves IE0/IE1 alone */
 
 static const __code uint8_t init1[] = {0xE2, 0xA1, 0xC8, 0xA2, 0x2C};
 static const __code uint8_t init3[] = {0x2F, 0x27, 0x81, SPLASH_CONTRAST, 0xA6, 0x88, 0xEF};
@@ -206,7 +207,7 @@ void splash_init(void)
     TL0 = 0;
     TH0 = 0;
     TIMER0_ACK();
-    TCON |= TCON_TR0;
+    TCON_SET(TR0);
     splash_ticks = 0;
     splash_frames = 0;
     splash_scene = 0;

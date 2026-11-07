@@ -3,13 +3,16 @@
 
 uint8_t usb_config, usb_alt, usb_last_stall, usb_resets;
 
-/* Arms EP0 IN with n bytes from EP0BUF. The host tests replace it to capture
- * each packet, since the mock has no core to empty the buffer. */
+/* Arms EP0 IN with n bytes from EP0BUF, then the sync delay, so that the BUSY
+ * bit a following ep0_wait reads is already set (as stock, three nops after
+ * the byte count). The host tests replace it to capture each packet, since
+ * the mock has no core to empty the buffer. */
 #ifndef EP0_ARM
 #define EP0_ARM(n)                                                                                                     \
     do {                                                                                                               \
         EP0BCH = 0;                                                                                                    \
         EP0BCL = (n);                                                                                                  \
+        SYNCDELAY;                                                                                                     \
     } while (0)
 #endif
 

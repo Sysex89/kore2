@@ -8,6 +8,15 @@
 #   0x0000..0x2FFF  code and constants (M5: 0x0000..0x37FF)
 #   0x3000..0x3DFF  XDATA variables (M5: 0x3800..0x3DFF)
 #   0x3E00..0x3FFF  debug block, fixed addresses per image (read with a peek)
+#
+# No initialised __xdata or __pdata variables: SDCC's startup copies them
+# through P2 and MOVX @Ri, and the FX2 has no P2 (SFR 0xA0 is IOC; MOVX @Ri
+# addresses through MPAGE), so the copy would write Port C and page 0 of the
+# code (common/fx2regs.h, FIRMWARE_NOTES 10.19). no_p2_segments fails a link
+# whose map has a non-empty XINIT or PSEG.
+define no_p2_segments
+awk '($$1=="XINIT"||$$1=="PSEG") && $$2 ~ /^[0-9A-F]+$$/ && length($$3)==8 && $$3!="00000000" {print FILENAME": "$$1" holds "$$3" bytes: SDCC would initialise it through P2, which is IOC on the FX2; set the variable in code instead"; bad=1} END {exit bad}' $(1)
+endef
 SDCC ?= $(shell command -v sdcc 2>/dev/null || command -v sdcc-sdcc 2>/dev/null)
 ifeq ($(SDCC),)
 $(error SDCC not found: install the sdcc package)
@@ -48,6 +57,7 @@ build build/m1 build/m2 build/m3 build/m4 build/m5 build/splash:
 
 build/m0.ihx: m0/m0.c | build
 	$(SDCC) $(SDFLAGS_M0) -o build/ $<
+	$(call no_p2_segments,build/m0.map)
 
 # One .rel per source, then link; main's file goes first.
 M1_REL = build/m1/m1.rel $(patsubst common/%.c,build/m1/%.rel,$(COMMON))
@@ -57,6 +67,7 @@ build/m1/%.rel: common/%.c $(COMMON_H) | build/m1
 	$(SDCC) $(SDFLAGS) -Icommon -c -o $@ $<
 build/m1.ihx: $(M1_REL)
 	$(SDCC) $(SDFLAGS) -o build/m1/m1.ihx $(M1_REL)
+	$(call no_p2_segments,build/m1/m1.map)
 	cp build/m1/m1.ihx $@
 
 # Each milestone reports its own bcdDevice (0xA000 + milestone; desc.h).
@@ -68,6 +79,7 @@ build/m2/%.rel: common/%.c $(COMMON2_H) | build/m2
 	$(SDCC) $(M2_FLAGS) -Icommon -c -o $@ $<
 build/m2.ihx: $(M2_REL)
 	$(SDCC) $(M2_FLAGS) -o build/m2/m2.ihx $(M2_REL)
+	$(call no_p2_segments,build/m2/m2.map)
 	cp build/m2/m2.ihx $@
 
 M3_FLAGS = $(SDFLAGS) -DFWA_BCD=0xA003 -DFWA_INPUTS
@@ -78,6 +90,7 @@ build/m3/%.rel: common/%.c $(COMMON3_H) | build/m3
 	$(SDCC) $(M3_FLAGS) -Icommon -c -o $@ $<
 build/m3.ihx: $(M3_REL)
 	$(SDCC) $(M3_FLAGS) -o build/m3/m3.ihx $(M3_REL)
+	$(call no_p2_segments,build/m3/m3.map)
 	cp build/m3/m3.ihx $@
 
 M4_FLAGS = $(SDFLAGS) -DFWA_BCD=0xA004 -DFWA_INPUTS -DFWA_OUTPUTS
@@ -88,6 +101,7 @@ build/m4/%.rel: common/%.c $(COMMON4_H) | build/m4
 	$(SDCC) $(M4_FLAGS) -Icommon -c -o $@ $<
 build/m4.ihx: $(M4_REL)
 	$(SDCC) $(M4_FLAGS) -o build/m4/m4.ihx $(M4_REL)
+	$(call no_p2_segments,build/m4/m4.map)
 	cp build/m4/m4.ihx $@
 
 M5_FLAGS = $(SDFLAGS5) -DFWA_BCD=0xA005 -DFWA_INPUTS -DFWA_OUTPUTS -DFWA_LCD -DFWA_SPLASH
@@ -98,6 +112,7 @@ build/m5/%.rel: common/%.c $(COMMON5_H) | build/m5
 	$(SDCC) $(M5_FLAGS) -Icommon -c -o $@ $<
 build/m5.ihx: $(M5_REL)
 	$(SDCC) $(M5_FLAGS) -o build/m5/m5.ihx $(M5_REL)
+	$(call no_p2_segments,build/m5/m5.map)
 	cp build/m5/m5.ihx $@
 
 # Host tests: the EP0 code under gcc against a mock register file.

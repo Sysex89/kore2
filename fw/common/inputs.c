@@ -40,14 +40,14 @@ void inputs_isr0(void) __interrupt(0)
         inputs_pending |= IN_ANALOG;
         inputs_int0_analog++;
     }
-    TCON &= (uint8_t)~TCON_IE0; /* stock clears it too, though entering the ISR already has */
+    TCON_CLR(IE0); /* stock clears it too (anl TCON), though entering the ISR already has; a bit write here */
 }
 
 void inputs_isr1(void) __interrupt(2)
 {
     inputs_pending |= IN_ERP;
     inputs_int1++;
-    TCON &= (uint8_t)~TCON_IE1;
+    TCON_CLR(IE1);
 }
 
 static void read_block(uint8_t addr8, volatile __xdata uint8_t *buf, uint8_t len)
@@ -126,7 +126,8 @@ void inputs_init(void)
     INTSETUP = 0;
     /* v8 ports_int_init */
     PORTACFG |= 0x03;
-    TCON |= TCON_IT0 | TCON_IT1;
+    TCON_SET(IT0);
+    TCON_SET(IT1);
     IE |= IE_EX0 | IE_EX1;
     IOE &= (uint8_t)~PE7;
     inputs_pending = 0;

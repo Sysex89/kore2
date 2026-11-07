@@ -37,7 +37,8 @@ void host_ep0_arm(uint8_t n); /* the tests capture each EP0 IN packet here */
 
 /* Three cycles after writing a register that crosses into the USB core's clock
  * domain, before touching it again. Stock puts three nops after its EP0 and
- * EP1 byte-count writes; fw-A copies that from M2 on. */
+ * EP1 byte-count writes; fw-A copies that for EP1 from M2 on and for EP0 from
+ * 2026-11-07 on (every image). */
 #ifdef FX2_HOST_TEST
 #define SYNCDELAY
 #else
@@ -144,8 +145,16 @@ extern uint8_t fx2_sfr[256];
 #define OED (fx2_sfr[0xB5])
 #define OEE (fx2_sfr[0xB6])
 #define IOD (fx2_sfr[0xB0])
+#define TCON_SET(bit) (TCON |= TCON_##bit)
+#define TCON_CLR(bit) (TCON &= (uint8_t)~TCON_##bit)
 #define __interrupt(n)
 #else
+/* The FX2 has no Port 2: SFR 0xA0 is IOC, and MOVX @R0/@R1 take their upper
+ * address byte from MPAGE (SFR 0x92). SDCC's startup assumes a plain 8051 and
+ * initialises XDATA (XINIT) and pdata (PSEG) through P2 and MOVX @Ri, which
+ * here would write IOC and page 0 of the code. So no image has initialised
+ * __xdata or __pdata variables; fw/Makefile rejects a link that has
+ * (FIRMWARE_NOTES 10.19). */
 __sfr __at(0x80) IOA;
 __sfr __at(0x88) TCON;
 __sfr __at(0x89) TMOD;
@@ -160,6 +169,17 @@ __sfr __at(0xB4) OEC;
 __sfr __at(0xB5) OED;
 __sfr __at(0xB6) OEE;
 __sfr __at(0xB0) IOD;
+/* TCON's bits, written one at a time (setb/clr). A byte-wide read-modify-write
+ * (orl/anl TCON) could overwrite a flag the hardware sets in the same
+ * instruction: IE0/IE1 on an edge, TF0 on an overflow. */
+__sbit __at(0x88) IT0;
+__sbit __at(0x89) IE0;
+__sbit __at(0x8A) IT1;
+__sbit __at(0x8B) IE1;
+__sbit __at(0x8C) TR0;
+__sbit __at(0x8D) TF0;
+#define TCON_SET(bit) ((bit) = 1)
+#define TCON_CLR(bit) ((bit) = 0)
 #endif
 #define TCON_IT0 0x01  /* INT0 on the falling edge */
 #define TCON_IE0 0x02  /* INT0 seen (hardware clears it when the ISR is entered) */
