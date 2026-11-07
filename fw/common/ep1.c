@@ -25,6 +25,10 @@
  * With FWA_LCD (M5 on, fw/common/lcd.h): 08 puts its bytes on the LCD bus and
  * replies with the echo alone. With FWA_SPLASH, any 08 also ends the splash:
  * the LCD is the host's from then on.
+ *
+ * With FWA_MIDI (M6 on, fw/common/midi.h): received MIDI bytes go out as
+ * report 06 before any input report, as on stock; 06 replies with the same
+ * report, and 07 sends its bytes on the MIDI out port.
  */
 #include "ep1.h"
 #include "fx2regs.h"
@@ -39,6 +43,9 @@
 #endif
 #ifdef FWA_SPLASH
 #include "splash.h"
+#endif
+#ifdef FWA_MIDI
+#include "midi.h"
 #endif
 
 uint8_t ep1_auto_io, ep1_auto_analog, ep1_auto_erp;
@@ -66,6 +73,12 @@ void ep1_init(void)
 uint8_t ep1_poll(void)
 {
     uint8_t i, cmd, n = 0;
+#ifdef FWA_MIDI
+    if (!(EP1INCS & EPCS_BUSY) && midi_pending()) { /* stock's first report */
+        midi_report(0);
+        return 2;
+    }
+#endif
 #ifdef FWA_INPUTS
     if (!(EP1INCS & EPCS_BUSY) && inputs_report())
         return 2;
@@ -112,6 +125,14 @@ uint8_t ep1_poll(void)
         break;
     case 0x0f: /* config: touch sensitivity and the analog masks */
         n = outputs_cmd_config();
+        break;
+#endif
+#ifdef FWA_MIDI
+    case 0x06: /* MIDI_READ: the report, whatever is waiting, the port byte echoed */
+        ep1_last_reply = midi_report(EP1OUTBUF[1]);
+        goto rearm;
+    case 0x07: /* MIDI_WRITE */
+        n = midi_cmd_write();
         break;
 #endif
 #ifdef FWA_LCD

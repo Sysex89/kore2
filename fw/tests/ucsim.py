@@ -25,11 +25,12 @@ def find_call(rst, func):
 
 
 class Sim:
-    def __init__(self, ihx):
+    def __init__(self, ihx, args=()):
+        """args: more s51 options, e.g. ("-S", "in=fifo,out=file") for UART0 (sim_m6.py)."""
         s51 = shutil.which("s51") or shutil.which("sdcc-s51")
         if not s51:
             raise SystemExit("s51 (ucsim, part of the sdcc package) not found")
-        self.p = subprocess.Popen([s51, "-t", "8052", "-q", ihx], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.p = subprocess.Popen([s51, "-t", "8052", "-q", *args, ihx], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT)
         self._read(300)
 

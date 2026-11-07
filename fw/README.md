@@ -4,9 +4,9 @@ Plan `fw-A`: a stock-compatible clone (same caiaq EP1 protocol, so `libkore2` an
 
 Build: `make -C fw` (needs SDCC: `sudo dnf install sdcc` / `sudo apt install sdcc`; Fedora installs the tools as `sdcc-sdcc` and the Makefile finds either name). Images land in `fw/build/*.ihx`.
 
-Tests without a device: `make -C fw test` (the USB, EP1, input, output and LCD code under gcc against a mock register file) and `make -C fw sim` (the real M1 to M5 images in SDCC's 8051 simulator, `s51`). `make -C fw splash` renders M5's splash scenes to `build/splash/*.pgm` through the host build.
+Tests without a device: `make -C fw test` (the USB, EP1, input, output, LCD and MIDI code under gcc against a mock register file) and `make -C fw sim` (the real M1 to M6 images in SDCC's 8051 simulator, `s51`; M5's takes about ten minutes). `make -C fw splash` renders M5's splash scenes to `build/splash/*.pgm` through the host build.
 
-Layout: `common/` is shared by the images from M1 on (registers, USB/EP0, descriptors, delays; from M2 on also EP1 and the debug block; from M3 on I2C reads and the inputs, switched on by `FWA_INPUTS`; from M4 on I2C writes, the LEDs, the config and the startup animation, switched on by `FWA_OUTPUTS`; from M5 on the LCD bus and command `08` (`FWA_LCD`) and the splash with its drawing kit (`FWA_SPLASH`)); `m0/` to `m5/` are the images; `tests/` the host and simulator tests. Each clone image reports `bcdDevice` `0xA000` + its milestone.
+Layout: `common/` is shared by the images from M1 on (registers, USB/EP0, descriptors, delays; from M2 on also EP1 and the debug block; from M3 on I2C reads and the inputs, switched on by `FWA_INPUTS`; from M4 on I2C writes, the LEDs, the config and the startup animation, switched on by `FWA_OUTPUTS`; from M5 on the LCD bus and command `08` (`FWA_LCD`) and the splash with its drawing kit (`FWA_SPLASH`); from M6 on the MIDI UART and commands `06`/`07` (`FWA_MIDI`)); `m0/` to `m6/` are the images; `tests/` the host and simulator tests. Each clone image reports `bcdDevice` `0xA000` + its milestone.
 
 One rule for every image, found on 2026-11-07: **no initialised `__xdata` or `__pdata` variables** (set them in code). SDCC's startup copies initial values through P2 and `MOVX @Ri`, and the FX2 has no P2: SFR `0xA0` is IOC and `MOVX @Ri` addresses through MPAGE, so the copy writes Port C and page 0 of the code instead. The Makefile fails a link whose map has a non-empty `XINIT` or `PSEG` (`docs/FIRMWARE_NOTES.md` 10.19).
 
@@ -20,7 +20,7 @@ Detail, acceptance tests, risks and open decisions for each milestone: [`MILESTO
 | M3 | Inputs: I2C reads of `0x24`/`0x23`/`0x27`, reports `04`/`02`/`03`, commands `02`..`04` (`m3/m3.c`, `common/i2c.c`, `common/inputs.c`) | passed on the tester's unit (2026-11-03) |
 | M4 | Outputs: LEDs `0c`, config `0f`, power-up config, startup animation; the first PSoC writes (`m4/m4.c`, `common/outputs.c`) | passed on the tester's unit (2026-11-05); the LED map holds for all 32 indices; the 2026-11-07 build passed again |
 | M5 | LCD: stock's reset and cmd `08` on Port D / PC0..PC4, plus fw-A's own splash until the host's first `08` (`m5/m5.c`, `common/lcd.c`, `common/gfx.c`, `common/splash.c`) | passed on the tester's unit (2026-11-07, notes 10.20), after a startup fix (notes 10.19); the first build did not come back after the load (2026-11-06, notes 10.18). Since then the splash draws in slices of about 1 ms (MILESTONES M5), not yet on the unit |
-| M6 | MIDI UART, cmds `06`/`07` | not started |
+| M6 | MIDI: UART0 at 31,250 baud, MIDI in as report `06`, cmds `06`/`07` (`m6/m6.c`, `common/midi.c`) | built and tested offline (2026-11-07); not yet on the unit |
 
 ### Tested images
 
@@ -65,3 +65,7 @@ M0 touches no port and no peripheral. SDCC's startup code contains a write to SF
 ## M5 run order (on the unit)
 
 `kore2view --detach`, pick `m5.ihx`, LOAD twice, hands off. As M4, plus `08 00 00` sent to stock and to the clone. At each start the clone plays the light sweep, then lights the display's backlight and shows its splash (animated scenes and messages); the bench's `08 00 00` ends the splash, and the peek's restart starts it again. After the LED walk and its answer, the bench lights the backlight and asks whether the splash shows (PLAY or STOP), then sends NI's LCD init and a test picture, draws the same picture on screen, and asks whether they match. Then the controls and the replug. The exact bytes written are listed in MILESTONES.md M5. By hand: `kore2_load load build/m5.ihx --yes-load-ram` (watch the sweep, then the splash; under `snd-usb-caiaq` it keeps playing), `kore2_load peek 0x3e00 292`, replug.
+
+## M6 run order (on the unit)
+
+If there is a MIDI cable, plug it from the KORE 2's MIDI OUT into its own MIDI IN first; nothing else on either port. `kore2view --detach`, pick `m6.ihx`, LOAD twice, hands off. As M5, plus `06 00` and then `07 00 05 F0 7D 4B 32 F7` (a SysEx for nobody, manufacturer `7D`) sent to stock and to the clone. With the cable the five bytes come straight back as MIDI in, which is the "MIDI loop" check; without it that check is skipped and everything else still runs. The exact bytes written are listed in MILESTONES.md M6. By hand: `kore2_load load build/m6.ihx --yes-load-ram`, `kore2_load peek 0x3e00 308`, replug.

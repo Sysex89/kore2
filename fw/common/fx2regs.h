@@ -146,8 +146,21 @@ extern uint8_t fx2_sfr[256];
 #define OED (fx2_sfr[0xB5])
 #define OEE (fx2_sfr[0xB6])
 #define IOD (fx2_sfr[0xB0])
+#define CKCON (fx2_sfr[0x8E])
+#define SCON0 (fx2_sfr[0x98])
+#define SBUF0 (fx2_sfr[0x99])
+#define IP (fx2_sfr[0xB8])
+#define T2CON (fx2_sfr[0xC8])
+#define RCAP2L (fx2_sfr[0xCA])
+#define RCAP2H (fx2_sfr[0xCB])
+#define TL2 (fx2_sfr[0xCC])
+#define TH2 (fx2_sfr[0xCD])
 #define TCON_SET(bit) (TCON |= TCON_##bit)
 #define TCON_CLR(bit) (TCON &= (uint8_t)~TCON_##bit)
+#define SCON0_GET(bit) (SCON0 & SCON0_##bit)
+#define SCON0_CLR(bit) (SCON0 &= (uint8_t)~SCON0_##bit)
+#define ES0_SET() (IE |= IE_ES0)
+#define PS0_SET() (IP |= IP_PS0)
 #define __interrupt(n)
 #else
 /* The FX2 has no Port 2: SFR 0xA0 is IOC, and MOVX @R0/@R1 take their upper
@@ -170,6 +183,15 @@ __sfr __at(0xB4) OEC;
 __sfr __at(0xB5) OED;
 __sfr __at(0xB6) OEE;
 __sfr __at(0xB0) IOD;
+__sfr __at(0x8E) CKCON;
+__sfr __at(0x98) SCON0;
+__sfr __at(0x99) SBUF0;
+__sfr __at(0xB8) IP;
+__sfr __at(0xC8) T2CON;
+__sfr __at(0xCA) RCAP2L;
+__sfr __at(0xCB) RCAP2H;
+__sfr __at(0xCC) TL2;
+__sfr __at(0xCD) TH2;
 /* TCON's bits, written one at a time (setb/clr). A byte-wide read-modify-write
  * (orl/anl TCON) could overwrite a flag the hardware sets in the same
  * instruction: IE0/IE1 on an edge, TF0 on an overflow. */
@@ -181,6 +203,16 @@ __sbit __at(0x8C) TR0;
 __sbit __at(0x8D) TF0;
 #define TCON_SET(bit) ((bit) = 1)
 #define TCON_CLR(bit) ((bit) = 0)
+/* UART0's flags and its interrupt's enable and priority, also as bits (the
+ * hardware sets RI and TI). */
+__sbit __at(0x98) RI;
+__sbit __at(0x99) TI;
+__sbit __at(0xAC) ES0;
+__sbit __at(0xBC) PS0;
+#define SCON0_GET(bit) (bit)
+#define SCON0_CLR(bit) ((bit) = 0)
+#define ES0_SET() (ES0 = 1)
+#define PS0_SET() (PS0 = 1)
 #endif
 #define TCON_IT0 0x01  /* INT0 on the falling edge */
 #define TCON_IE0 0x02  /* INT0 seen (hardware clears it when the ISR is entered) */
@@ -191,6 +223,13 @@ __sbit __at(0x8D) TF0;
 #define TMOD_T0_16BIT 0x01 /* timer 0 mode 1: 16 bits, counting CLKOUT / 12 (CKCON.3 = 0, its reset value) */
 #define IE_EX0 0x01
 #define IE_EX1 0x04
+#define IE_ES0 0x10 /* UART0 */
 #define IE_EA 0x80
+#define IP_PS0 0x10 /* UART0 at high priority */
+#define SCON0_RI 0x01 /* a byte received (set by the hardware) */
+#define SCON0_TI 0x02 /* a byte sent (set by the hardware) */
+#define SCON0_MODE1_REN 0x50 /* mode 1 (8 data bits, one start and one stop bit), receiver on */
+#define T2CON_BAUD 0x34 /* RCLK and TCLK: timer 2 makes both baud rates; TR2: it runs */
+#define CKCON_T1M_T2M 0x30 /* timers 1 and 2 at CLKOUT / 4; T0M stays 0 (timer 0 at CLKOUT / 12) */
 
 #endif

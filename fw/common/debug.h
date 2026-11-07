@@ -63,6 +63,13 @@
  *   0x3F21  the contrast the splash sent
  *   0x3F22  the longest drawing pass and page send, in TH0 steps of 128 us
  *           (in M5 as first run on the unit, 8e67c31: a whole frame's draw)
+ *   0x3F24  MIDI bytes received (u16 LE); 0x3F26 bytes sent (u16 LE);
+ *           0x3F28 reports 06 sent, unsolicited or as replies (u16 LE)
+ *   0x3F2A  received bytes dropped, the ring full (stops at 255); 0x3F2B
+ *           sends that gave up waiting for the last byte to leave (stops at 255)
+ *   0x3F2C  the ring's write and read index (0..199)
+ *   0x3F2E  SCON0, T2CON, RCAP2H, RCAP2L, IE, IP as last seen (M6: 50 34 ff e8,
+ *           IE with ES0 0x10 and EA 0x80, IP with PS0 0x10)
  *
  * 0x00..0x91 is M1's layout apart from byte 0x0E and the version, so the
  * bench decodes the common part once.
@@ -73,7 +80,9 @@
 #include <stdint.h>
 
 #define DEBUG_ADDR 0x3E00
-#if defined(FWA_SPLASH)
+#if defined(FWA_MIDI)
+#define DEBUG_LEN 0x134
+#elif defined(FWA_SPLASH)
 #define DEBUG_LEN 0x124
 #elif defined(FWA_OUTPUTS)
 #define DEBUG_LEN 0x114

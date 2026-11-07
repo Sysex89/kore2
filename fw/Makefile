@@ -49,10 +49,14 @@ COMMON4_H = $(COMMON3_H) common/outputs.h
 # drawing kit (FWA_SPLASH), so M4's image does not change.
 COMMON5 = $(COMMON4) common/lcd.c common/gfx.c common/splash.c
 COMMON5_H = $(COMMON4_H) common/lcd.h common/gfx.h common/splash.h
+# From M6 on: the MIDI UART, commands 06 and 07 (FWA_MIDI), so M5's image does
+# not change.
+COMMON6 = $(COMMON5) common/midi.c
+COMMON6_H = $(COMMON5_H) common/midi.h
 
-all: build/m0.ihx build/m1.ihx build/m2.ihx build/m3.ihx build/m4.ihx build/m5.ihx
+all: build/m0.ihx build/m1.ihx build/m2.ihx build/m3.ihx build/m4.ihx build/m5.ihx build/m6.ihx
 
-build build/m1 build/m2 build/m3 build/m4 build/m5 build/splash:
+build build/m1 build/m2 build/m3 build/m4 build/m5 build/m6 build/splash:
 	mkdir -p $@
 
 build/m0.ihx: m0/m0.c | build
@@ -115,6 +119,18 @@ build/m5.ihx: $(M5_REL)
 	$(call no_p2_segments,build/m5/m5.map)
 	cp build/m5/m5.ihx $@
 
+# M6 keeps M5's memory split.
+M6_FLAGS = $(SDFLAGS5) -DFWA_BCD=0xA006 -DFWA_INPUTS -DFWA_OUTPUTS -DFWA_LCD -DFWA_SPLASH -DFWA_MIDI
+M6_REL = build/m6/m6.rel $(patsubst common/%.c,build/m6/%.rel,$(COMMON6))
+build/m6/%.rel: m6/%.c $(COMMON6_H) | build/m6
+	$(SDCC) $(M6_FLAGS) -Icommon -c -o $@ $<
+build/m6/%.rel: common/%.c $(COMMON6_H) | build/m6
+	$(SDCC) $(M6_FLAGS) -Icommon -c -o $@ $<
+build/m6.ihx: $(M6_REL)
+	$(SDCC) $(M6_FLAGS) -o build/m6/m6.ihx $(M6_REL)
+	$(call no_p2_segments,build/m6/m6.map)
+	cp build/m6/m6.ihx $@
+
 # Host tests: the EP0 code under gcc against a mock register file.
 build/test_usb: tests/test_usb.c common/usb.c common/desc.c $(COMMON_H) | build
 	$(CC) $(CFLAGS) -DFX2_HOST_TEST -Icommon -o $@ tests/test_usb.c common/usb.c common/desc.c
@@ -138,12 +154,18 @@ M5_TEST_SRC = tests/test_lcd.c common/i2c.c common/inputs.c common/outputs.c com
 build/test_lcd: $(M5_TEST_SRC) $(COMMON5_H) | build
 	$(CC) $(CFLAGS) -DFX2_HOST_TEST -DFWA_INPUTS -DFWA_OUTPUTS -DFWA_LCD -DFWA_SPLASH -Icommon -o $@ $(M5_TEST_SRC)
 
-test: build/test_usb build/test_ep1 build/test_inputs build/test_outputs build/test_lcd
+# M6's MIDI path: midi.c against a model of the UART, and ep1.c with FWA_MIDI
+# (the input reports stubbed, to check MIDI goes first).
+build/test_midi: tests/test_midi.c common/midi.c common/ep1.c $(COMMON6_H) | build
+	$(CC) $(CFLAGS) -DFX2_HOST_TEST -DFWA_INPUTS -DFWA_MIDI -Icommon -o $@ tests/test_midi.c common/midi.c common/ep1.c
+
+test: build/test_usb build/test_ep1 build/test_inputs build/test_outputs build/test_lcd build/test_midi
 	./build/test_usb
 	./build/test_ep1
 	./build/test_inputs
 	./build/test_outputs
 	./build/test_lcd
+	./build/test_midi
 
 # The splash's scenes as pictures (PGM, 4x scale), rendered by the host build
 # through the controller model: build/splash/scene<s>-<frame>.pgm.
@@ -151,12 +173,13 @@ splash: build/test_lcd | build/splash
 	./build/test_lcd --render build/splash
 
 # The real images in SDCC's 8051 simulator (needs s51 from the sdcc package).
-sim: build/m1.ihx build/m2.ihx build/m3.ihx build/m4.ihx build/m5.ihx
+sim: build/m1.ihx build/m2.ihx build/m3.ihx build/m4.ihx build/m5.ihx build/m6.ihx
 	python3 -I tests/sim_m1.py build/m1.ihx build/m1/m1.rst
 	python3 -I tests/sim_m2.py build/m2.ihx build/m2/m2.rst
 	python3 -I tests/sim_m3.py build/m3.ihx build/m3
 	python3 -I tests/sim_m4.py build/m4.ihx build/m4
 	python3 -I tests/sim_m5.py build/m5.ihx build/m5
+	python3 -I tests/sim_m6.py build/m6.ihx build/m6
 
 clean:
 	rm -rf build

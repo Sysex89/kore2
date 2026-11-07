@@ -20,9 +20,10 @@
 #define M3_ID "KORE2-FW-A M3 inputs"
 #define M4_ID "KORE2-FW-A M4 outputs"
 #define M5_ID "KORE2-FW-A M5 lcd"
+#define M6_ID "KORE2-FW-A M6 midi"
 /* Debug block of the clones: M1's is 0x92 bytes (fw/m1/m1.c), fw/common/debug.h
  * (M2 on) adds EP1 up to 0xBA. Reading the longer one is harmless for M1. */
-#define DBG_LEN 0x124 /* fw/common/debug.h with FWA_SPLASH (M5); the earlier blocks are shorter */
+#define DBG_LEN 0x134 /* fw/common/debug.h with FWA_MIDI (M6); the earlier blocks are shorter */
 #define REENUM_MS 10000  /* a clone waits 1.5 s off the bus, then the host enumerates it */
 #define EP1_QUIET_MS 150 /* a reply comes within microseconds; this much silence means none */
 #define EP1_BURST 20
@@ -73,6 +74,7 @@ int fw_scan(const char *dir, fw_entry *out, int max)
                   : k2_image_has(&im, M3_ID) ? FW_TEST_M3
                   : k2_image_has(&im, M4_ID) ? FW_TEST_M4
                   : k2_image_has(&im, M5_ID) ? FW_TEST_M5
+                  : k2_image_has(&im, M6_ID) ? FW_TEST_M6
                                              : FW_TEST_NONE;
     }
     SDL_free(names);
@@ -88,6 +90,7 @@ const char *fw_test_name(fw_test t)
            : t == FW_TEST_M3 ? "M3 input check"
            : t == FW_TEST_M4 ? "M4 output check"
            : t == FW_TEST_M5 ? "M5 LCD check"
+           : t == FW_TEST_M6 ? "M6 MIDI check"
                              : "load + verify only";
 }
 
@@ -397,6 +400,8 @@ enum { C4_STOCK, C4_STOCK_EP1, C4_RAMTEST, C4_LOAD, C4_REENUM, C4_DESCS, C4_EP1,
        C4_LEDS, C4_CONTROLS, C4_REPLUG };
 /* M5 is M4's list up to the LEDs (same indices), then the two LCD questions */
 enum { C5_LEDS = C4_LEDS, C5_SPLASH, C5_PICTURE, C5_CONTROLS, C5_REPLUG };
+/* M6 is M5's list, then the MIDI loop (decided by the clone's EP1 session) */
+enum { C6_LOOP = C5_REPLUG + 1 };
 
 typedef struct {
     int dev_n, cfg_n, qual_n, other_n, str_n[6];
@@ -642,6 +647,12 @@ static void log_dbg_block(fw_worker *w, const uint8_t *d)
             "page send %.1f ms",
          tag, d[0x11A] < 8 ? states[d[0x11A]] : "?", d[0x11B], le16(d + 0x11C), le16(d + 0x11E), bl, d[0x121],
          d[0x122] * 0.128, d[0x123] * 0.128);
+    if (d[0x0F] < 6)
+        return;
+    wlog(w, "%s midi: %u bytes in, %u out, %u reports 06; %u dropped (ring full), %u sends gave up; ring %u/%u", tag,
+         le16(d + 0x124), le16(d + 0x126), le16(d + 0x128), d[0x12A], d[0x12B], d[0x12C], d[0x12D]);
+    wlog(w, "%s midi: SCON0 %02x T2CON %02x RCAP2 %02x%02x IE %02x IP %02x (stock: 50 34 ffe8, ES0 EA, PS0)", tag,
+         d[0x12E], d[0x12F], d[0x130], d[0x131], d[0x132], d[0x133]);
 }
 
 /* Peeks the debug block while the clone runs, into check idx: 0xA0 still
@@ -736,10 +747,14 @@ typedef struct {
     ep1_rec rd[3];
     int heard[3], heard_badlen;
     unsigned listen_ms;
-    /* M4 on (with_outputs 4 or 5): the replies to 0c all off and to NI's
-     * default 0f; M5 (5) also to 08 00 00, an LCD command with no bytes */
+    /* M4 on (with_outputs 4, 5 or 6): the replies to 0c all off and to NI's
+     * default 0f; M5 (5) also to 08 00 00, an LCD command with no bytes; M6 (6)
+     * also to 06 00 and to 07 with MIDI_SYSEX, and the MIDI that came back
+     * meanwhile (a cable from MIDI OUT to MIDI IN) */
     int with_outputs;
-    ep1_rec out[3];
+    ep1_rec out[5];
+    uint8_t loop[64];
+    int loop_n;
 } ep1_run;
 
 /* M3's three blocks, in the order of the reads: report code, length, block bytes. */
@@ -905,6 +920,70 @@ static void one_command(fw_worker *w, k2_dev *d, ep1_run *r, const uint8_t *pkt,
     }
 }
 
+/* M6: a SysEx for nobody (manufacturer 7d, non-commercial: every receiver
+ * ignores it), so stock and the clone can send it on MIDI OUT whatever is
+ * plugged in there. */
+static const uint8_t MIDI_SYSEX[5] = {0xF0, 0x7D, 0x4B, 0x32, 0xF7};
+
+/* Sends pkt and keeps every packet until EP1_QUIET_MS of silence. Packets
+ * starting with `reply` are the reply; reports 06 (MIDI in) have their bytes
+ * appended to r->loop; other reports are set aside. */
+static void midi_command(k2_dev *d, ep1_run *r, const uint8_t *pkt, size_t n, uint8_t reply, ep1_rec *e)
+{
+    uint8_t buf[512];
+    memset(e, 0, sizeof *e);
+    int rc = k2_send(d, pkt, n);
+    r->sent++;
+    if (rc < 0)
+        e->err = rc;
+    while (e->n < 8) {
+        int k = k2_recv(d, buf, sizeof buf, EP1_QUIET_MS);
+        if (k < 0)
+            e->err = k;
+        if (k <= 0)
+            break;
+        if (buf[0] == reply && !(reply == 0x06 && e->n)) { /* a 06 reply comes once; any later 06 is MIDI in */
+            if (e->n < EP1_MAXREP) {
+                e->len[e->n] = k > 64 ? 64 : k;
+                memcpy(e->b[e->n], buf, (size_t)e->len[e->n]);
+            }
+            e->n++;
+        } else if (buf[0] == 0x06 && k >= 3) {
+            for (int i = 0; i < buf[2] && 3 + i < k && r->loop_n < (int)sizeof r->loop; i++)
+                r->loop[r->loop_n++] = buf[3 + i];
+        } else
+            r->stray++;
+    }
+}
+
+/* M6: 06 00 first, with nothing received (so its reply is 06 00 00 on both),
+ * then 07 with the SysEx on port 0. With a cable from MIDI OUT to MIDI IN the
+ * SysEx comes straight back as reports 06, collected in r->loop. */
+static void midi_session(fw_worker *w, const char *who, k2_dev *d, ep1_run *r)
+{
+    char line[FW_LOGW - 60];
+    static const uint8_t rd[2] = {0x06, 0x00};
+    uint8_t wr[3 + sizeof MIDI_SYSEX] = {0x07, 0x00, sizeof MIDI_SYSEX};
+    memcpy(wr + 3, MIDI_SYSEX, sizeof MIDI_SYSEX);
+    r->loop_n = 0;
+    midi_command(d, r, rd, sizeof rd, 0x06, &r->out[3]);
+    describe(&r->out[3], line, sizeof line);
+    wlog(w, "%s EP1 06 00 MIDI read          -> %s", who, line);
+    if (r->loop_n) /* MIDI in before anything was sent: something else is plugged into MIDI IN */
+        wlog(w, "%s MIDI in before the 07: %d bytes; MIDI IN is not quiet", who, r->loop_n);
+    r->loop_n = 0;
+    midi_command(d, r, wr, sizeof wr, 0x07, &r->out[4]);
+    describe(&r->out[4], line, sizeof line);
+    wlog(w, "%s EP1 07 00 05 SysEx 7d to OUT  -> %s", who, line);
+    if (r->loop_n) {
+        char hex[3 * 64 + 1] = "";
+        for (int i = 0; i < r->loop_n; i++)
+            snprintf(hex + 3 * i, 4, " %02x", r->loop[i]);
+        wlog(w, "%s MIDI in during the 07, as reports 06: %d bytes:%s", who, r->loop_n, hex);
+    } else
+        wlog(w, "%s MIDI in during the 07: nothing (no cable from MIDI OUT to MIDI IN)", who);
+}
+
 /* M4's commands, as NI's host sends them on connect: 0c with every LED off,
  * then 0f with the default touch sensitivity (libkore2 k2_cmd_config). The
  * last 0c and 0f a clone received are in its debug block. */
@@ -928,6 +1007,8 @@ static void outputs_session(fw_worker *w, const char *who, k2_dev *d, ep1_run *r
         describe(&r->out[2], line, sizeof line);
         wlog(w, "%s EP1 08 00 00 LCD, no bytes    -> %s", who, line);
     }
+    if (r->with_outputs >= 6)
+        midi_session(w, who, d, r);
 }
 
 /* M3: the three block reads as commands (AUTO_MSG is still off), then the
@@ -1439,8 +1520,8 @@ static void m3_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, con
 {
     static ep1_run clone; /* one job at a time */
     int m4 = level >= 4;
-    int c_peek = m4 ? C4_PEEK : C3_PEEK, c_controls = level == 5 ? C5_CONTROLS : m4 ? C4_CONTROLS : C3_CONTROLS;
-    const char *tag = level == 5 ? "M5" : m4 ? "M4" : "M3";
+    int c_peek = m4 ? C4_PEEK : C3_PEEK, c_controls = level >= 5 ? C5_CONTROLS : m4 ? C4_CONTROLS : C3_CONTROLS;
+    const char *tag = level == 6 ? "M6" : level == 5 ? "M5" : m4 ? "M4" : "M3";
     k2_fx2_info at;
     k2_fx2 *f = clone_back(w, before, bcd, C3_REENUM, &at);
     if (!f)
@@ -1463,6 +1544,8 @@ static void m3_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, con
         set_check(w, C3_REST, CK_SKIP, NULL);
         if (m4)
             set_check(w, C4_OUT, CK_SKIP, NULL);
+        if (level >= 6)
+            set_check(w, C6_LOOP, CK_SKIP, NULL);
     } else {
         int diff = -1;
         for (int i = 0; i < EP1_STEPS && diff < 0; i++)
@@ -1511,7 +1594,24 @@ static void m3_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, con
         if (m4) { /* each a 1-byte echo on stock; the clone must give the same */
             int ok0 = same_rec(&ref->out[0], &clone.out[0]), ok1 = same_rec(&ref->out[1], &clone.out[1]);
             int echo = ref->out[0].n == 1 && ref->out[0].len[0] == 1 && ref->out[1].n == 1 && ref->out[1].len[0] == 1;
-            if (level == 5) {
+            if (level >= 6) { /* and 06 00 (06 00 00), 07 (07 00 05) */
+                int ok2 = same_rec(&ref->out[2], &clone.out[2]), ok3 = same_rec(&ref->out[3], &clone.out[3]),
+                    ok4 = same_rec(&ref->out[4], &clone.out[4]);
+                echo = echo && ref->out[2].n == 1 && ref->out[2].len[0] == 1 && ref->out[3].n == 1 &&
+                       ref->out[3].len[0] == 3 && ref->out[4].n == 1 && ref->out[4].len[0] == 3;
+                set_check(w, C4_OUT, ok0 && ok1 && ok2 && ok3 && ok4 && echo ? CK_PASS : CK_FAIL,
+                          "0c 0f 08 %s, 06 %s, 07 %s%s", ok0 && ok1 && ok2 ? "ok" : "DIFF", ok3 ? "ok" : "DIFF",
+                          ok4 ? "ok" : "DIFF", echo ? "" : " (stock?)");
+                /* the loop: what came back during the 07 */
+                int sent_back = clone.loop_n == (int)sizeof MIDI_SYSEX && !memcmp(clone.loop, MIDI_SYSEX, sizeof MIDI_SYSEX);
+                int stock_back = ref->loop_n == (int)sizeof MIDI_SYSEX && !memcmp(ref->loop, MIDI_SYSEX, sizeof MIDI_SYSEX);
+                if (sent_back)
+                    set_check(w, C6_LOOP, CK_PASS, "SysEx back as 06%s", stock_back ? ", as on stock" : "");
+                else if (!clone.loop_n && !ref->loop_n)
+                    set_check(w, C6_LOOP, CK_SKIP, "no cable OUT -> IN");
+                else
+                    set_check(w, C6_LOOP, CK_FAIL, "back: clone %d B, stock %d B", clone.loop_n, ref->loop_n);
+            } else if (level == 5) {
                 int ok2 = same_rec(&ref->out[2], &clone.out[2]);
                 echo = echo && ref->out[2].n == 1 && ref->out[2].len[0] == 1;
                 set_check(w, C4_OUT, ok0 && ok1 && ok2 && echo ? CK_PASS : CK_FAIL, "0c %s, 0f %s, 08 %s%s",
@@ -1524,7 +1624,7 @@ static void m3_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, con
 
     nap(w, 300);
     uint8_t d[DBG_LEN];
-    if (peek_clone(w, f, c_peek, level == 5 ? "K2M5" : m4 ? "K2M4" : "K2M3", d)) {
+    if (peek_clone(w, f, c_peek, level == 6 ? "K2M6" : level == 5 ? "K2M5" : m4 ? "K2M4" : "K2M3", d)) {
         unsigned irq = le16(d + 0xC0) + le16(d + 0xC2) + le16(d + 0xC4);
         unsigned reps = le16(d + 0xBA) + le16(d + 0xBC) + le16(d + 0xBE);
         int ok = d[0x0F] >= 3 && d[0xC6] == 0 && le16(d + 0xC0) > 0;
@@ -1556,9 +1656,23 @@ static void m3_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, con
                 if (!pass_ok)
                     wlog(w, "M5: a drawing pass took %.1f ms, more than %.1f ms", d[0x122] * 0.128,
                          M5_DRAW_PASS_MAX * 0.128);
-                set_check(w, c_peek, ok && wr_ok && got_leds && got_cfg && lcd_ok && pass_ok ? CK_PASS : CK_FAIL,
-                          "wr %u err %u; frames %u; draw %.1f ms", le16(d + 0xE0), d[0xDF], le16(d + 0x11C),
-                          d[0x122] * 0.128);
+                /* M6: the clone sent the SysEx and nothing else, received what came back, lost
+                 * nothing, and its UART is set up as stock's */
+                int midi_ok = 1;
+                if (level >= 6) {
+                    midi_ok = d[0x0F] >= 6 && le16(d + 0x126) == sizeof MIDI_SYSEX && le16(d + 0x124) == (unsigned)clone.loop_n &&
+                              d[0x12A] == 0 && d[0x12B] == 0 && (d[0x12E] & 0xFC) == 0x50 && d[0x12F] == 0x34 &&
+                              d[0x130] == 0xFF && d[0x131] == 0xE8 && (d[0x132] & 0x90) == 0x90 && (d[0x133] & 0x10);
+                    if (!midi_ok)
+                        wlog(w, "M6: the debug block's MIDI part is not what the bench expects (see the midi lines above)");
+                }
+                ck_state st = ok && wr_ok && got_leds && got_cfg && lcd_ok && pass_ok && midi_ok ? CK_PASS : CK_FAIL;
+                if (level >= 6)
+                    set_check(w, c_peek, st, "wr %u err %u; draw %.1f ms; MIDI %s", le16(d + 0xE0), d[0xDF],
+                              d[0x122] * 0.128, midi_ok ? "ok" : "BAD");
+                else
+                    set_check(w, c_peek, st, "wr %u err %u; frames %u; draw %.1f ms", le16(d + 0xE0), d[0xDF],
+                              le16(d + 0x11C), d[0x122] * 0.128);
             }
         }
     }
@@ -1570,14 +1684,14 @@ static void m3_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, con
     set_check(w, C4_LEDS, CK_RUN, "watch the panel and the screen");
     if (led_walk(w, &at, bcd)) {
         set_check(w, C4_LEDS, CK_FAIL, "walk failed (see log)");
-        if (level == 5) {
+        if (level >= 5) {
             set_check(w, C5_SPLASH, CK_SKIP, NULL);
             set_check(w, C5_PICTURE, CK_SKIP, NULL);
         }
         arm_controls(w, c_controls);
         return;
     }
-    if (level == 5)
+    if (level >= 5)
         m5_display(w);
     else
         arm_answer(w, C4_LEDS, c_controls);
@@ -1617,10 +1731,20 @@ static void load_and_check(fw_worker *w)
                                      "0c 0f 08 replies = stock", "Peek: K2M5, writes, LCD",   "LEDs: panel = screen",
                                      "Display: splash",         "Display: host picture",      "Controls on the clone",
                                      "Replug: stock is back"};
+    static const char *const m6[] = {"Read stock descriptors",  "Stock EP1, inputs, outputs", "RAM write test (256 B)",
+                                     "Load + 16 KB verify",     "Comes back as the clone",    "Descriptors (as M1)",
+                                     "EP1 replies = stock",     "Reads 04 03 02 = stock",     "Reports at rest = stock",
+                                     "0c 0f 08 06 07 = stock",  "Peek: K2M6, LCD, MIDI",      "LEDs: panel = screen",
+                                     "Display: splash",         "Display: host picture",      "Controls on the clone",
+                                     "Replug: stock is back",   "MIDI loop: OUT -> IN"};
     static const char *const plain[] = {"RAM write test (256 B)", "Load + 16 KB verify", "Replug: stock is back"};
     int ri = 0, li = 1, replug = 2; /* check indices of the RAM test, the load and the replug */
-    int inputs = e->test == FW_TEST_M3 || e->test == FW_TEST_M4 || e->test == FW_TEST_M5; /* the image reports input */
-    int level = e->test == FW_TEST_M5 ? 5 : e->test == FW_TEST_M4 ? 4 : 3; /* for m3_checks */
+    int inputs = e->test == FW_TEST_M3 || e->test == FW_TEST_M4 || e->test == FW_TEST_M5 ||
+                 e->test == FW_TEST_M6; /* the image reports input */
+    int level = e->test == FW_TEST_M6   ? 6
+                : e->test == FW_TEST_M5 ? 5
+                : e->test == FW_TEST_M4 ? 4
+                                        : 3; /* for m3_checks */
     int clone = e->test == FW_TEST_M1 || e->test == FW_TEST_M2 || inputs;
     int ep1 = e->test == FW_TEST_M2 || inputs; /* compares EP1 with stock */
     char title[sizeof w->st.title];
@@ -1650,6 +1774,11 @@ static void load_and_check(fw_worker *w)
         replug = C4_REPLUG;
     } else if (e->test == FW_TEST_M5) {
         set_checks(w, title, m5, 16);
+        ri = C4_RAMTEST;
+        li = C4_LOAD;
+        replug = C5_REPLUG;
+    } else if (e->test == FW_TEST_M6) {
+        set_checks(w, title, m6, 17);
         ri = C4_RAMTEST;
         li = C4_LOAD;
         replug = C5_REPLUG;
@@ -1710,16 +1839,23 @@ static void load_and_check(fw_worker *w)
             k2_fx2_close(f);
             return;
         }
-        if (e->test == FW_TEST_M4 || e->test == FW_TEST_M5) {
-            /* the reference for C4_OUT: stock must echo each (M5: 08 00 00 too) */
+        if (e->test == FW_TEST_M4 || e->test == FW_TEST_M5 || e->test == FW_TEST_M6) {
+            /* the reference for C4_OUT: stock must echo each (M5: 08 00 00 too; M6: 06 00 gives
+             * 06 00 00 and 07 gives 07 00 05) */
             int echo = stock_ep1.out[0].n == 1 && stock_ep1.out[0].len[0] == 1 && stock_ep1.out[0].b[0][0] == 0x0c &&
                        stock_ep1.out[1].n == 1 && stock_ep1.out[1].len[0] == 1 && stock_ep1.out[1].b[0][0] == 0x0f;
-            if (level == 5)
+            if (level >= 5)
                 echo = echo && stock_ep1.out[2].n == 1 && stock_ep1.out[2].len[0] == 1 &&
                        stock_ep1.out[2].b[0][0] == 0x08;
+            if (level >= 6) {
+                static const uint8_t r06[3] = {0x06, 0x00, 0x00}, r07[3] = {0x07, 0x00, sizeof MIDI_SYSEX};
+                echo = echo && stock_ep1.out[3].n == 1 && stock_ep1.out[3].len[0] == 3 &&
+                       !memcmp(stock_ep1.out[3].b[0], r06, 3) && stock_ep1.out[4].n == 1 &&
+                       stock_ep1.out[4].len[0] == 3 && !memcmp(stock_ep1.out[4].b[0], r07, 3);
+            }
             set_check(w, C4_STOCK_EP1, echo ? CK_PASS : CK_FAIL, "fw %u; 04 x%d 03 x%d; %s %s",
                       info->b[0][1] | info->b[0][2] << 8, stock_ep1.heard[0], stock_ep1.heard[1],
-                      level == 5 ? "0c 0f 08" : "0c 0f", echo ? "ok" : "NO ECHO");
+                      level >= 6 ? "0c 0f 08 06 07" : level == 5 ? "0c 0f 08" : "0c 0f", echo ? "ok" : "NO ECHO");
         } else if (e->test == FW_TEST_M3)
             set_check(w, C3_STOCK_EP1, CK_PASS, "fw %u; 04 x%d 03 x%d in %u s", info->b[0][1] | info->b[0][2] << 8,
                       stock_ep1.heard[0], stock_ep1.heard[1], stock_ep1.listen_ms / 1000);
@@ -1784,7 +1920,7 @@ static void load_and_check(fw_worker *w)
 static void job_load(fw_worker *w)
 {
     int hold = w->entry.test == FW_TEST_M2 || w->entry.test == FW_TEST_M3 || w->entry.test == FW_TEST_M4 ||
-               w->entry.test == FW_TEST_M5;
+               w->entry.test == FW_TEST_M5 || w->entry.test == FW_TEST_M6;
     if (hold)
         hold_source(w); /* if it fails, the EP1 session's claim fails and says so */
     load_and_check(w);
@@ -1814,7 +1950,7 @@ static void job_peek(fw_worker *w)
             wlog(w, "M0 layout: magic %s, boots %u, counter %lu", memcmp(b, "K2M0", 4) ? "MISSING" : "K2M0", b[4],
                  (unsigned long)le32(b + 8));
         if (running == FW_TEST_M1 || running == FW_TEST_M2 || running == FW_TEST_M3 || running == FW_TEST_M4 ||
-            running == FW_TEST_M5)
+            running == FW_TEST_M5 || running == FW_TEST_M6)
             wlog(w, "the clone restarts after the peek and renumerates");
     }
     k2_fx2_close(f);

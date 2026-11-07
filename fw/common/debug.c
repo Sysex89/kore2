@@ -9,7 +9,13 @@
 #include "lcd.h"
 #include "splash.h"
 #endif
-#if defined(FWA_SPLASH)
+#ifdef FWA_MIDI
+#include "midi.h"
+#endif
+#if defined(FWA_MIDI)
+#include "inputs.h"
+#define DEBUG_VERSION 6
+#elif defined(FWA_SPLASH)
 #include "inputs.h"
 #define DEBUG_VERSION 5
 #elif defined(FWA_OUTPUTS)
@@ -56,6 +62,11 @@ struct fwa_debug {
     uint8_t splash_state, splash_scene;
     uint16_t splash_frames, ticks;
     uint8_t backlight, contrast, draw_max, send_max;
+#endif
+#ifdef FWA_MIDI
+    uint16_t midi_rx, midi_tx, midi_reports;
+    uint8_t midi_dropped, midi_timeouts, midi_w, midi_r;
+    uint8_t scon0, t2con, rcap2h, rcap2l, ie, ip;
 #endif
 };
 
@@ -131,6 +142,11 @@ void debug_boot(char milestone)
     dbg.splash_frames = dbg.ticks = 0;
     dbg.backlight = 0xFF;
     dbg.contrast = dbg.draw_max = dbg.send_max = 0;
+#endif
+#ifdef FWA_MIDI
+    dbg.midi_rx = dbg.midi_tx = dbg.midi_reports = 0;
+    dbg.midi_dropped = dbg.midi_timeouts = dbg.midi_w = dbg.midi_r = 0;
+    dbg.scon0 = dbg.t2con = dbg.rcap2h = dbg.rcap2l = dbg.ie = dbg.ip = 0;
 #endif
 }
 
@@ -222,6 +238,21 @@ void debug_state(void)
     dbg.contrast = SPLASH_CONTRAST;
     dbg.draw_max = splash_draw_max;
     dbg.send_max = splash_send_max;
+#endif
+#ifdef FWA_MIDI
+    dbg.midi_rx = midi_rx_bytes;
+    dbg.midi_tx = midi_tx_bytes;
+    dbg.midi_reports = midi_reports;
+    dbg.midi_dropped = midi_rx_dropped;
+    dbg.midi_timeouts = midi_tx_timeouts;
+    dbg.midi_w = midi_w;
+    dbg.midi_r = midi_r;
+    dbg.scon0 = SCON0;
+    dbg.t2con = T2CON;
+    dbg.rcap2h = RCAP2H;
+    dbg.rcap2l = RCAP2L;
+    dbg.ie = IE;
+    dbg.ip = IP;
 #endif
 }
 

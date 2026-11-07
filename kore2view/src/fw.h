@@ -26,6 +26,7 @@ typedef enum {
     FW_TEST_M3,   /* fw/m3: as M2, plus input reads and reports compared with stock's, then the controls (M3) */
     FW_TEST_M4,   /* fw/m4: as M3, plus 0c/0f compared with stock's, the write counters, and an LED walk (M4) */
     FW_TEST_M5,   /* fw/m5: as M4, plus 08, the splash and a picture sent by the host, both judged by the person (M5) */
+    FW_TEST_M6,   /* fw/m6: as M5, plus 06/07 compared with stock's, and MIDI OUT looped to MIDI IN if a cable is there (M6) */
 } fw_test;
 
 typedef struct {
