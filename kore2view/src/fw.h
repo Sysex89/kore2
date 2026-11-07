@@ -58,7 +58,7 @@ typedef enum {
 
 #define FW_LOG 64
 #define FW_LOGW 200
-#define FW_CHECKS 16
+#define FW_CHECKS 24 /* M6 has 17; set_checks asserts the bound at compile time */
 
 typedef struct {
     int busy;

@@ -219,6 +219,8 @@ static void skip_from(fw_worker *w, int i)
 
 static void set_checks(fw_worker *w, const char *title, const char *const *names, int n)
 {
+    if (n > FW_CHECKS) /* SET_CHECKS stops this at compile time; check[] is followed by n_check */
+        n = FW_CHECKS;
     SDL_LockMutex(w->lock);
     SDL_strlcpy(w->st.title, title, sizeof w->st.title);
     w->st.n_check = n;
@@ -228,6 +230,13 @@ static void set_checks(fw_worker *w, const char *title, const char *const *names
     }
     SDL_UnlockMutex(w->lock);
 }
+
+/* A check list's length from the array itself, bounded by check[]'s size. */
+#define SET_CHECKS(w, title, names)                                                                     \
+    do {                                                                                                \
+        _Static_assert(SDL_arraysize(names) <= FW_CHECKS, "more checks than fw_status.check[] holds"); \
+        set_checks(w, title, names, (int)SDL_arraysize(names));                                         \
+    } while (0)
 
 static int quitting(fw_worker *w) { return SDL_GetAtomicInt(&w->quit) != 0; }
 
@@ -1750,40 +1759,40 @@ static void load_and_check(fw_worker *w)
     char title[sizeof w->st.title];
     snprintf(title, sizeof title, "%s: %s", e->name, fw_test_name(e->test));
     if (e->test == FW_TEST_M0) {
-        set_checks(w, title, m0, 8);
+        SET_CHECKS(w, title, m0);
         replug = C_REPLUG_M0;
     } else if (e->test == FW_TEST_M1) {
-        set_checks(w, title, m1, 10);
+        SET_CHECKS(w, title, m1);
         ri = C1_RAMTEST;
         li = C1_LOAD;
         replug = C1_REPLUG;
     } else if (e->test == FW_TEST_M2) {
-        set_checks(w, title, m2, 10);
+        SET_CHECKS(w, title, m2);
         ri = C2_RAMTEST;
         li = C2_LOAD;
         replug = C2_REPLUG;
     } else if (e->test == FW_TEST_M3) {
-        set_checks(w, title, m3, 12);
+        SET_CHECKS(w, title, m3);
         ri = C3_RAMTEST;
         li = C3_LOAD;
         replug = C3_REPLUG;
     } else if (e->test == FW_TEST_M4) {
-        set_checks(w, title, m4, 14);
+        SET_CHECKS(w, title, m4);
         ri = C4_RAMTEST;
         li = C4_LOAD;
         replug = C4_REPLUG;
     } else if (e->test == FW_TEST_M5) {
-        set_checks(w, title, m5, 16);
+        SET_CHECKS(w, title, m5);
         ri = C4_RAMTEST;
         li = C4_LOAD;
         replug = C5_REPLUG;
     } else if (e->test == FW_TEST_M6) {
-        set_checks(w, title, m6, 17);
+        SET_CHECKS(w, title, m6);
         ri = C4_RAMTEST;
         li = C4_LOAD;
         replug = C5_REPLUG;
     } else
-        set_checks(w, title, plain, 3);
+        SET_CHECKS(w, title, plain);
 
     w->m5_replug = 0;
     wlog(w, "---- load %s", e->name);
