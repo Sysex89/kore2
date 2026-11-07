@@ -1,0 +1,822 @@
+/*
+ * The fake KORE 2 (fake_dev.h). Built once per milestone: MILESTONE and the
+ * FWA_* flags say which clone this copy runs; stock is the same in all.
+ */
+#define _GNU_SOURCE
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#include "fake_dev.h"
+#include "kore2.h" /* before fx2regs.h, whose host register names are macros */
+
+#include "debug.h"
+#include "desc.h"
+#include "ep1.h"
+#include "fx2regs.h"
+#include "i2c.h"
+#include "usb.h"
+#if MILESTONE >= 3
+#include "inputs.h"
+#endif
+#if MILESTONE >= 4
+#include "outputs.h"
+#endif
+#if MILESTONE >= 5
+#include "lcd.h"
+#include "splash.h"
+#endif
+#if MILESTONE >= 6
+#include "midi.h"
+#endif
+
+/* ---- the two firmware copies ---- */
+
+/* stock: fw/common at M6 level, renamed by kore2view/Makefile */
+void stock_usb_renumerate(void);
+uint8_t stock_usb_poll(void);
+extern uint8_t stock_usb_config, stock_usb_alt;
+void stock_ep1_init(void);
+uint8_t stock_ep1_poll(void);
+void stock_midi_init(void);
+void stock_lcd_init(void);
+void stock_inputs_init(void);
+void stock_outputs_init(void);
+void stock_outputs_anim_tick(void);
+void stock_inputs_tick(void);
+void stock_inputs_isr0(void);
+void stock_inputs_isr1(void);
+void stock_midi_isr(void);
+
+/* Each copy's zero-initialised globals, gathered into one section by the
+ * Makefile, so a restart can clear them as SDCC's startup clears RAM. */
+extern char __start_fw_stock_bss[], __stop_fw_stock_bss[];
+extern char __start_fw_clone_bss[], __stop_fw_clone_bss[];
+
+typedef struct {
+    const char *name;
+    unsigned bcd;
+    void (*boot)(void);
+    void (*pass)(void);
+    void (*isr0)(void), (*isr1)(void), (*uart_isr)(void);
+} fw_ops;
+
+uint8_t fx2_xdata[0x10000];
+uint8_t fx2_sfr[256];
+
+static void lcd_reset(void);
+
+static uint8_t cfg_seen, alt_seen; /* main's own locals in m2..m6.c */
+
+static void stock_boot(void)
+{
+    memset(__start_fw_stock_bss, 0, (size_t)(__stop_fw_stock_bss - __start_fw_stock_bss));
+    cfg_seen = alt_seen = 0;
+    CPUCS = CPUCS_24MHZ_CLKOUT;
+    stock_usb_renumerate();
+    stock_ep1_init();
+    stock_midi_init();
+    stock_lcd_init();
+    lcd_reset();
+    stock_inputs_init();
+    stock_outputs_init();
+}
+
+static void stock_pass(void)
+{
+    if (stock_usb_poll() && (stock_usb_config != cfg_seen || stock_usb_alt != alt_seen)) {
+        cfg_seen = stock_usb_config;
+        alt_seen = stock_usb_alt;
+        if (cfg_seen)
+            stock_ep1_init();
+    }
+    stock_ep1_poll();
+    stock_outputs_anim_tick();
+    stock_inputs_tick();
+}
+
+/* the clone: m<MILESTONE>.c's main, cut into its start and one pass */
+static void clone_boot(void)
+{
+    memset(__start_fw_clone_bss, 0, (size_t)(__stop_fw_clone_bss - __start_fw_clone_bss));
+    cfg_seen = alt_seen = 0;
+    CPUCS = CPUCS_24MHZ_CLKOUT;
+    debug_boot('0' + MILESTONE);
+    usb_renumerate();
+    ep1_init();
+#if MILESTONE >= 6
+    midi_init();
+#endif
+#if MILESTONE >= 5
+    lcd_init();
+    lcd_reset();
+    splash_test_item_steps = 1; /* each drawing item costs one TH0 step (128 us), as on the unit */
+    splash_init();
+#endif
+#if MILESTONE >= 3
+    inputs_init();
+#endif
+#if MILESTONE >= 4
+    outputs_init();
+#endif
+#if MILESTONE >= 3
+    debug_inputs_boot();
+#endif
+}
+
+static void clone_pass(void)
+{
+    uint8_t r;
+    if (usb_poll()) {
+        debug_setup();
+        if (usb_config != cfg_seen || usb_alt != alt_seen) {
+            cfg_seen = usb_config;
+            alt_seen = usb_alt;
+            if (cfg_seen)
+                ep1_init();
+        }
+    }
+    r = ep1_poll();
+    if (r == 1) {
+        debug_ep1();
+#if MILESTONE >= 4
+        if (ep1_last[1] == 0x0c || ep1_last[1] == 0x0f)
+            debug_outputs();
+#endif
+    }
+#if MILESTONE >= 4
+    outputs_anim_tick();
+#endif
+#if MILESTONE >= 5
+    splash_tick();
+#endif
+#if MILESTONE >= 3
+    inputs_tick();
+#endif
+    debug_state();
+}
+
+static const fw_ops stock_fw = {"stock", 0x0008, stock_boot, stock_pass, stock_inputs_isr0, stock_inputs_isr1,
+                                stock_midi_isr};
+static const fw_ops clone_fw = {"clone", FWA_BCD, clone_boot, clone_pass,
+#if MILESTONE >= 3
+                                inputs_isr0, inputs_isr1,
+#else
+                                NULL, NULL,
+#endif
+#if MILESTONE >= 6
+                                midi_isr
+#else
+                                NULL
+#endif
+};
+
+/* ---- the model's state, all under mu ---- */
+
+static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cv;
+static pthread_t thread;
+static int quit;
+
+static int plugged;              /* the USB cable */
+static long replug_at;           /* ms: plug back in then */
+static int midi_cable;
+static int held;                 /* CPUCS bit 0, written through 0xA0 */
+static int need_boot;            /* the 8051 was released or powered: run the firmware's start */
+static const fw_ops *fw;         /* what runs; NULL: RAM holds no image this model knows */
+static int on_bus;               /* pull-up on, enumerable */
+static unsigned gen;             /* +1 each time the device comes on the bus */
+static unsigned enum_gen, enum_done; /* the enumeration under way, and the last one finished */
+static unsigned address = 4;
+static uint8_t dev_desc[18];
+static char trouble[160];
+
+/* EP0 */
+static int ep0_busy, ep0_n;
+static uint8_t ep0_data[1024];
+/* EP1 */
+static int out_armed, out_len = -1; /* OUT owned by the core; length of a packet handed to the firmware */
+static int in_ready, in_len;
+static uint8_t in_buf[64];
+#define UNTOUCHED 0xEE /* a byte count no write of the firmware's leaves (EP1 holds 64) */
+
+/* panel */
+static uint8_t io[7], analog[9], erp[16], leds[32];
+static int knob_deg[8];
+static int io_pending, erp_pending;
+static long next_io_beat, next_analog_beat;
+/* LCD controller: 132 columns, the visible 128 from column 4 (NI's blit, splash.c) */
+static uint8_t lcd_ram[8][132];
+static int lcd_page, lcd_col, lcd_on, lcd_arg;
+/* timer 0 */
+static long long timer_last_ns, timer_rem_ns;
+
+static long long now_ns(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (long long)t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+static long now_ms(void) { return (long)(now_ns() / 1000000LL); }
+
+static void wait_until(long long deadline_ns)
+{
+    struct timespec t = {(time_t)(deadline_ns / 1000000000LL), (long)(deadline_ns % 1000000000LL)};
+    pthread_cond_timedwait(&cv, &mu, &t);
+}
+
+static void say(const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(trouble, sizeof trouble, fmt, ap);
+    va_end(ap);
+    fprintf(stderr, "fake device: %s\n", trouble);
+}
+
+/* ---- hooks fw/common calls (both copies) ---- */
+
+void host_ep0_arm(uint8_t n)
+{
+    if (ep0_n + n <= (int)sizeof ep0_data) {
+        memcpy(ep0_data + ep0_n, EP0BUF, n);
+        ep0_n += n;
+    }
+}
+
+/* Only usb_renumerate waits (1.5 s off the bus). The model's lock is let go
+ * meanwhile, so the host sees a device that is gone. */
+void delay_ms(uint16_t ms)
+{
+    if (USBCS & USBCS_DISCON) {
+        on_bus = 0;
+        pthread_cond_broadcast(&cv);
+    }
+    pthread_mutex_unlock(&mu);
+    struct timespec t = {ms / 1000, (long)(ms % 1000) * 1000000L};
+    nanosleep(&t, NULL);
+    pthread_mutex_lock(&mu);
+}
+
+#define I2C_ERP_RD 0x47
+#define I2C_IO_RD 0x49
+#define I2C_ANALOG_RD 0x4F
+#define I2C_IO_WR 0x48
+#define I2C_LED_LO_WR 0x4A
+#define I2C_LED_HI_WR 0x4C
+#define I2C_ANALOG_WR 0x4E
+
+uint8_t i2c_read(uint8_t addr8, volatile __xdata uint8_t *buf, uint8_t len)
+{
+    const uint8_t *src = addr8 == I2C_IO_RD ? io : addr8 == I2C_ANALOG_RD ? analog : addr8 == I2C_ERP_RD ? erp : NULL;
+    size_t have = addr8 == I2C_IO_RD ? sizeof io : addr8 == I2C_ANALOG_RD ? sizeof analog : sizeof erp;
+    if (!src)
+        return I2C_NACK;
+    for (uint8_t i = 0; i < len; i++)
+        buf[i] = i < have ? src[i] : 0xFF;
+    return I2C_OK;
+}
+
+uint8_t i2c_write(uint8_t addr8, volatile __xdata uint8_t *buf, uint8_t len)
+{
+    /* buf[0] is the PSoC's register byte; the LEDs follow it */
+    if ((addr8 == I2C_LED_LO_WR || addr8 == I2C_LED_HI_WR) && len == 17)
+        for (int i = 0; i < 16; i++)
+            leds[(addr8 == I2C_LED_HI_WR ? 16 : 0) + i] = buf[1 + i];
+    else if (addr8 != I2C_IO_WR && addr8 != I2C_ANALOG_WR)
+        return I2C_NACK;
+    return I2C_OK;
+}
+
+#define PC0 0x01
+#define PC3 0x08
+
+static void lcd_reset(void)
+{
+    lcd_on = 0; /* the reset pulse: display off, RAM kept */
+    lcd_arg = 0;
+}
+
+/* The LCD bus (lcd.c): A0 is PC0, the byte is on Port D. ST7565-class
+ * commands, as far as NI's init and the blits use them. */
+void host_lcd_strobe(uint8_t ioc, uint8_t d)
+{
+    if (ioc & PC0) {
+        if (lcd_page < 8 && lcd_col < 132)
+            lcd_ram[lcd_page][lcd_col] = d;
+        if (lcd_col < 131)
+            lcd_col++;
+        return;
+    }
+    if (lcd_arg) { /* the second byte of a two-byte command */
+        lcd_arg = 0;
+        return;
+    }
+    if (d == 0x81 || d == 0xF8)
+        lcd_arg = 1;
+    else if ((d & 0xF0) == 0xB0)
+        lcd_page = d & 0x0F;
+    else if ((d & 0xF0) == 0x10)
+        lcd_col = (lcd_col & 0x0F) | (d & 0x0F) << 4;
+    else if ((d & 0xF0) == 0x00)
+        lcd_col = (lcd_col & 0xF0) | d;
+    else if (d == 0xAF)
+        lcd_on = 1;
+    else if (d == 0xAE)
+        lcd_on = 0;
+    else if (d == 0xE2)
+        lcd_page = lcd_col = 0;
+}
+
+/* A byte leaves at once; with the cable it comes straight back in. */
+void host_uart_tx(uint8_t b)
+{
+    SCON0 |= SCON0_TI;
+    if (midi_cable) {
+        SBUF0 = b;
+        SCON0 |= SCON0_RI;
+    }
+    if ((IE & IE_EA) && (IE & IE_ES0) && fw && fw->uart_isr)
+        fw->uart_isr();
+}
+
+/* ---- the core ---- */
+
+static void reset_core(void)
+{
+    memset(fx2_sfr, 0, sizeof fx2_sfr);
+    memset(fx2_xdata + 0xE000, 0, 0x2000);
+    IOA = 0x03; /* INT0# and INT1# idle high */
+    EP1OUTBC = UNTOUCHED;
+    EP1INBC = UNTOUCHED;
+    out_armed = in_ready = 0;
+    out_len = -1;
+    timer_last_ns = now_ns();
+    timer_rem_ns = 0;
+}
+
+/* What the RAM holds, by the device descriptor in it (bcdDevice). */
+static const fw_ops *image_in_ram(void)
+{
+    static const uint8_t head[12] = {0x12, 0x01, 0x00, 0x02, 0xff, 0xff, 0xff, 0x40, 0xcc, 0x17, 0x12, 0x47};
+    for (int a = 0; a + 14 <= 0x4000; a++)
+        if (!memcmp(fx2_xdata + a, head, sizeof head)) {
+            unsigned bcd = fx2_xdata[a + 12] | fx2_xdata[a + 13] << 8;
+            if (bcd == stock_fw.bcd)
+                return &stock_fw;
+            if (bcd == clone_fw.bcd)
+                return &clone_fw;
+            say("RAM holds an image with bcdDevice 0x%04x; this build runs stock and M%d (0x%04x) only, so the "
+                "device stays silent", bcd, MILESTONE, clone_fw.bcd);
+            return NULL;
+        }
+    say("RAM holds no KORE 2 device descriptor; the device stays silent");
+    return NULL;
+}
+
+/* Power on: stock v8 boots from the EEPROM into RAM. */
+static void power_on(void)
+{
+    static const uint8_t v8_device[18] = {0x12, 0x01, 0x00, 0x02, 0xff, 0xff, 0xff, 0x40, 0xcc,
+                                          0x17, 0x12, 0x47, 0x08, 0x00, 0x01, 0x02, 0x05, 0x01};
+    memset(fx2_xdata, 0, 0x4000);
+    memcpy(fx2_xdata + 0x166, v8_device, sizeof v8_device); /* where v8 keeps it (FIRMWARE_NOTES 4.1) */
+    plugged = 1;
+    replug_at = 0;
+    held = 0;
+    fw = &stock_fw;
+    need_boot = 1;
+    memset(lcd_ram, 0, sizeof lcd_ram);
+    lcd_on = 0;
+    memset(leds, 0, sizeof leds);
+}
+
+static void timer0(void)
+{
+    long long t = now_ns(), dt = t - timer_last_ns + timer_rem_ns;
+    timer_last_ns = t;
+    long long ticks = dt / 500; /* CLKOUT / 12 at 24 MHz: 2 MHz */
+    timer_rem_ns = dt % 500;
+    if (!(TCON & TCON_TR0) || ticks <= 0)
+        return;
+    long long cnt = (TH0 << 8 | TL0) + ticks;
+    if (cnt > 0xFFFF)
+        TCON |= TCON_TF0;
+    TH0 = (uint8_t)(cnt >> 8);
+    TL0 = (uint8_t)cnt;
+}
+
+/* After a pass: what the firmware did to EP1 (an arm, a reply). */
+static void service_ep1(void)
+{
+    if (!out_armed && EP1OUTBC != UNTOUCHED && EP1OUTBC != out_len) { /* a write arms OUT; it writes 0 */
+        out_armed = 1;
+        out_len = -1;
+    }
+    if (out_len == 0) { /* a zero-length packet leaves no trace; count it taken */
+        out_armed = 1;
+        out_len = -1;
+    }
+    EP1OUTCS = (uint8_t)((EP1OUTCS & ~EPCS_BUSY) | (out_armed ? EPCS_BUSY : 0));
+    if (!in_ready && EP1INBC != UNTOUCHED) {
+        in_len = EP1INBC > 64 ? 64 : EP1INBC;
+        memcpy(in_buf, EP1INBUF, (size_t)in_len);
+        in_ready = 1;
+    }
+    EP1INCS = (uint8_t)((EP1INCS & ~EPCS_BUSY) | (in_ready ? EPCS_BUSY : 0));
+}
+
+/* The PSoCs: a heartbeat on INT0 for the IO block (PC3 high, about 1.0 s)
+ * and the analog one (PC3 low, about 1.18 s), as measured on stock (notes
+ * 10.6), and an edge for every change. */
+static void panel(void)
+{
+    long t = now_ms();
+    if (!(TCON & TCON_IE0)) {
+        if (io_pending || t >= next_io_beat) {
+            IOC |= PC3;
+            TCON |= TCON_IE0;
+            io_pending = 0;
+            next_io_beat = t + 1000;
+        } else if (t >= next_analog_beat) {
+            IOC &= (uint8_t)~PC3;
+            TCON |= TCON_IE0;
+            next_analog_beat = t + 1180;
+        }
+    }
+    if (erp_pending && !(TCON & TCON_IE1)) {
+        TCON |= TCON_IE1;
+        erp_pending = 0;
+    }
+}
+
+static void interrupts(void)
+{
+    if (!(IE & IE_EA))
+        return;
+    if ((TCON & TCON_IE0) && (IE & IE_EX0) && fw->isr0) {
+        TCON &= (uint8_t)~TCON_IE0; /* the core clears an edge's flag on entry */
+        fw->isr0();
+    }
+    if ((TCON & TCON_IE1) && (IE & IE_EX1) && fw->isr1) {
+        TCON &= (uint8_t)~TCON_IE1;
+        fw->isr1();
+    }
+}
+
+static void *device_main(void *arg)
+{
+    (void)arg;
+    pthread_mutex_lock(&mu);
+    while (!quit) {
+        if (!plugged) {
+            if (replug_at && now_ms() >= replug_at)
+                power_on();
+            else
+                wait_until(now_ns() + 5000000LL);
+            continue;
+        }
+        if (need_boot && !held) {
+            need_boot = 0;
+            reset_core();
+            if (fw) {
+                fw->boot();
+                on_bus = plugged && !(USBCS & USBCS_DISCON) && !held;
+                if (on_bus)
+                    gen++;
+                long t = now_ms();
+                next_io_beat = t + 1000;
+                next_analog_beat = t + 1180;
+            }
+            pthread_cond_broadcast(&cv);
+            continue;
+        }
+        if (held || !fw || need_boot) {
+            wait_until(now_ns() + 2000000LL);
+            continue;
+        }
+        timer0();
+        fw->pass();
+        service_ep1();
+        panel();
+        interrupts();
+        pthread_cond_broadcast(&cv);
+        pthread_mutex_unlock(&mu);
+        struct timespec nap = {0, 20000};
+        nanosleep(&nap, NULL);
+        pthread_mutex_lock(&mu);
+    }
+    pthread_mutex_unlock(&mu);
+    return NULL;
+}
+
+void fdev_start(int cable)
+{
+    pthread_condattr_t a;
+    pthread_condattr_init(&a);
+    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+    pthread_cond_init(&cv, &a);
+    pthread_mutex_lock(&mu);
+    midi_cable = cable;
+    power_on();
+    pthread_mutex_unlock(&mu);
+    pthread_create(&thread, NULL, device_main, NULL);
+}
+
+void fdev_stop(void)
+{
+    pthread_mutex_lock(&mu);
+    quit = 1;
+    pthread_cond_broadcast(&cv);
+    pthread_mutex_unlock(&mu);
+    pthread_join(thread, NULL);
+}
+
+/* ---- host side ---- */
+
+static int alive(unsigned g) { return on_bus && g == gen; }
+int fdev_alive(unsigned g)
+{
+    pthread_mutex_lock(&mu);
+    int r = alive(g);
+    pthread_mutex_unlock(&mu);
+    return r;
+}
+
+static long long deadline(unsigned timeout_ms)
+{
+    return timeout_ms ? now_ns() + (long long)timeout_ms * 1000000LL : now_ns() + 3600LL * 1000000000LL;
+}
+
+/* 0xA0: the core reads and writes RAM itself, and CPUCS, even with the 8051 held. */
+static int core_a0(uint8_t type, uint16_t addr, uint8_t *data, uint16_t len)
+{
+    if (addr == 0xE600 && len == 1) {
+        if (type & 0x80) {
+            data[0] = (uint8_t)((CPUCS & ~1) | held);
+            return 1;
+        }
+        int h = data[0] & 1;
+        if (held && !h) { /* released: the 8051 starts from 0x0000 with whatever RAM holds */
+            held = 0;
+            fw = image_in_ram();
+            need_boot = 1;
+        } else if (h)
+            held = 1;
+        pthread_cond_broadcast(&cv);
+        return 1;
+    }
+    if (addr + len > 0x4000)
+        return FDEV_E_PIPE;
+    if (type & 0x80)
+        memcpy(data, fx2_xdata + addr, len);
+    else
+        memcpy(fx2_xdata + addr, data, len);
+    return len;
+}
+
+static int control_locked(unsigned g, uint8_t type, uint8_t req, uint16_t value, uint16_t index, uint8_t *data,
+                          uint16_t len, unsigned timeout_ms)
+{
+    if (!alive(g))
+        return FDEV_E_NO_DEVICE;
+    if (req == 0xA0 && (type & 0x60) == 0x40)
+        return core_a0(type, value, data, len);
+    if (req == 5 && type == 0) /* SET_ADDRESS: the core's */
+        return 0;
+    long long end = deadline(timeout_ms);
+    while (ep0_busy && alive(g) && now_ns() < end)
+        wait_until(end);
+    if (!alive(g))
+        return FDEV_E_NO_DEVICE;
+    if (ep0_busy)
+        return FDEV_E_TIMEOUT;
+    ep0_busy = 1;
+    uint8_t s[8] = {type, req, (uint8_t)value, (uint8_t)(value >> 8), (uint8_t)index, (uint8_t)(index >> 8),
+                    (uint8_t)len, (uint8_t)(len >> 8)};
+    memcpy(SETUPDAT, s, 8);
+    EP0CS = 0;
+    ep0_n = 0;
+    USBIRQ |= USBIRQ_SUDAV;
+    /* with the 8051 held or not running, the core NAKs until the timeout */
+    while (alive(g) && !(EP0CS & EPCS_HSNAK) && now_ns() < end)
+        wait_until(end);
+    int rc;
+    if (!alive(g))
+        rc = FDEV_E_NO_DEVICE;
+    else if (!(EP0CS & EPCS_HSNAK))
+        rc = FDEV_E_TIMEOUT;
+    else if (EP0CS & EPCS_STALL)
+        rc = FDEV_E_PIPE;
+    else if (type & 0x80) {
+        rc = ep0_n < len ? ep0_n : len;
+        memcpy(data, ep0_data, (size_t)rc);
+    } else
+        rc = 0;
+    if (!(EP0CS & EPCS_HSNAK))
+        USBIRQ &= (uint8_t)~USBIRQ_SUDAV;
+    ep0_busy = 0;
+    pthread_cond_broadcast(&cv);
+    return rc;
+}
+
+int fdev_control(unsigned g, uint8_t type, uint8_t req, uint16_t value, uint16_t index, uint8_t *data, uint16_t len,
+                 unsigned timeout_ms)
+{
+    pthread_mutex_lock(&mu);
+    int rc = control_locked(g, type, req, value, index, data, len, timeout_ms);
+    pthread_mutex_unlock(&mu);
+    return rc;
+}
+
+/* The host's USB core: a bus reset, the device descriptor, an address, the
+ * configuration. Then a driver may open it. */
+unsigned fdev_attach(void)
+{
+    pthread_mutex_lock(&mu);
+    unsigned g = 0;
+    if (on_bus) {
+        g = gen;
+        if (enum_gen != g) {
+            enum_gen = g;
+            USBIRQ |= USBIRQ_URES;
+            USBCS |= USBCS_HSM; /* high speed, as the unit enumerates */
+            uint8_t d[18];
+            int n = control_locked(g, 0x80, 6, 0x0100, 0, d, sizeof d, 1000);
+            if (n == 18 && control_locked(g, 0x00, 9, 1, 0, NULL, 0, 1000) == 0) {
+                memcpy(dev_desc, d, sizeof d);
+                address++;
+                enum_done = g;
+            } else if (alive(g))
+                say("the %s firmware did not answer its enumeration (%d)", fw ? fw->name : "?", n);
+            pthread_cond_broadcast(&cv);
+        }
+        long long end = deadline(2000);
+        while (enum_done != g && alive(g) && enum_gen == g && now_ns() < end)
+            wait_until(end);
+        if (enum_done != g || !alive(g))
+            g = 0;
+    }
+    pthread_mutex_unlock(&mu);
+    return g;
+}
+
+void fdev_info(unsigned g, uint8_t d[18], unsigned *bus, unsigned *addr)
+{
+    (void)g;
+    pthread_mutex_lock(&mu);
+    memcpy(d, dev_desc, 18);
+    *bus = 2;
+    *addr = address;
+    pthread_mutex_unlock(&mu);
+}
+
+int fdev_bulk_out(unsigned g, const uint8_t *p, int n, unsigned timeout_ms)
+{
+    pthread_mutex_lock(&mu);
+    long long end = deadline(timeout_ms);
+    while (alive(g) && !out_armed && !(EP1OUTCS & EPCS_STALL) && now_ns() < end)
+        wait_until(end);
+    int rc;
+    if (!alive(g))
+        rc = FDEV_E_NO_DEVICE;
+    else if (EP1OUTCS & EPCS_STALL)
+        rc = FDEV_E_PIPE;
+    else if (!out_armed)
+        rc = FDEV_E_TIMEOUT;
+    else {
+        rc = n > 64 ? 64 : n;
+        memcpy(EP1OUTBUF, p, (size_t)rc);
+        EP1OUTBC = (uint8_t)rc;
+        out_len = rc;
+        out_armed = 0;
+        EP1OUTCS &= (uint8_t)~EPCS_BUSY;
+    }
+    pthread_mutex_unlock(&mu);
+    return rc;
+}
+
+int fdev_bulk_in(unsigned g, uint8_t *p, int cap, unsigned timeout_ms)
+{
+    pthread_mutex_lock(&mu);
+    long long end = deadline(timeout_ms);
+    while (alive(g) && !in_ready && !(EP1INCS & EPCS_STALL) && now_ns() < end)
+        wait_until(end);
+    int rc;
+    if (!alive(g))
+        rc = FDEV_E_NO_DEVICE;
+    else if (EP1INCS & EPCS_STALL)
+        rc = FDEV_E_PIPE;
+    else if (!in_ready)
+        rc = FDEV_E_TIMEOUT;
+    else {
+        rc = in_len < cap ? in_len : cap;
+        memcpy(p, in_buf, (size_t)rc);
+        in_ready = 0;
+        EP1INBC = UNTOUCHED;
+        EP1INCS &= (uint8_t)~EPCS_BUSY;
+    }
+    pthread_mutex_unlock(&mu);
+    return rc;
+}
+
+/* ---- the person's side ---- */
+
+void fdev_replug(void)
+{
+    pthread_mutex_lock(&mu);
+    plugged = 0;
+    on_bus = 0;
+    fw = NULL;
+    replug_at = now_ms() + 800;
+    pthread_cond_broadcast(&cv);
+    pthread_mutex_unlock(&mu);
+}
+
+void fdev_button(int bit, int down)
+{
+    pthread_mutex_lock(&mu);
+    if (down)
+        io[bit / 8] |= (uint8_t)(1u << (bit % 8));
+    else
+        io[bit / 8] &= (uint8_t)~(1u << (bit % 8));
+    io_pending = 1;
+    pthread_mutex_unlock(&mu);
+}
+
+void fdev_touch(int knob, int on)
+{
+    pthread_mutex_lock(&mu);
+    if (on)
+        io[3] |= (uint8_t)(1u << k2_touch_bit[knob]);
+    else
+        io[3] &= (uint8_t)~(1u << k2_touch_bit[knob]);
+    io_pending = 1;
+    pthread_mutex_unlock(&mu);
+}
+
+/* A pot's two wipers, a quarter turn apart, each a triangle over the
+ * 0..255 the PSoC reports. */
+static uint8_t wiper(int deg)
+{
+    deg = ((deg % 360) + 360) % 360;
+    int v = deg < 180 ? deg * 255 / 180 : (360 - deg) * 255 / 180;
+    return (uint8_t)v;
+}
+
+static void set_knob(int k)
+{
+    erp[k2_knob_pair[k][0]] = wiper(knob_deg[k]);
+    erp[k2_knob_pair[k][1]] = wiper(knob_deg[k] + 90);
+}
+
+void fdev_knob_turn(int knob, int degrees)
+{
+    int step = degrees < 0 ? -3 : 3;
+    for (int n = (degrees < 0 ? -degrees : degrees) / 3; n > 0; n--) {
+        pthread_mutex_lock(&mu);
+        knob_deg[knob] += step;
+        set_knob(knob);
+        erp_pending = 1;
+        pthread_mutex_unlock(&mu);
+        struct timespec t = {0, 10000000L};
+        nanosleep(&t, NULL);
+    }
+}
+
+void fdev_wheel(int clicks)
+{
+    pthread_mutex_lock(&mu);
+    io[4] = (uint8_t)(io[4] - clicks);
+    io_pending = 1;
+    pthread_mutex_unlock(&mu);
+}
+
+void fdev_leds(uint8_t out[32])
+{
+    pthread_mutex_lock(&mu);
+    memcpy(out, leds, sizeof leds);
+    pthread_mutex_unlock(&mu);
+}
+
+int fdev_lcd(uint8_t out[1024])
+{
+    pthread_mutex_lock(&mu);
+    for (int p = 0; p < 8; p++)
+        memcpy(out + p * 128, &lcd_ram[p][4], 128);
+    int on = lcd_on;
+    pthread_mutex_unlock(&mu);
+    return on;
+}
+
+unsigned fdev_bcd(void)
+{
+    pthread_mutex_lock(&mu);
+    unsigned b = fw && on_bus ? fw->bcd : 0;
+    pthread_mutex_unlock(&mu);
+    return b;
+}
+
+const char *fdev_trouble(void) { return trouble; }

@@ -1,0 +1,325 @@
+/*
+ * kore2view's firmware bench (src/fw.c) run headless against the fake KORE 2
+ * (fake_dev.h, fake_usb.c): the same worker, live view (src/source.c) and
+ * event state (src/ui.c) as the app, with a scripted person in place of the
+ * tester. The person answers from what the model shows, not blindly: PLAY for
+ * the LED walk only if every LED the screen showed is the one lit, for the
+ * splash only if the display is on, lit, and moving, for the host picture only
+ * if the display holds it pixel for pixel. Then the controls, the replug, and
+ * a button on stock.
+ *
+ *   bench_m<N> [--no-cable] [--stop] [--fw-dir DIR] [--log FILE]
+ *     --no-cable  no cable from MIDI OUT to MIDI IN (M6's loop is skipped)
+ *     --stop      answer STOP to every question (those checks must fail)
+ *
+ * Exit 0 if every check ends as expected: PASS, except the loop without the
+ * cable (SKIP) and the questions with --stop (FAIL).
+ */
+#include "../src/fw.h"
+#include "../src/layout.h"
+#include "../src/source.h"
+#include "../src/ui.h"
+#include "fake_dev.h"
+#include <SDL3/SDL.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define IO_PLAY 14
+#define IO_STOP 15
+#define IO_ANY 2 /* a button that is neither, for the controls and stock's press */
+#define RUN_MS (8 * 60 * 1000)
+
+/* ---- presses spread over frames, so the live view sees them down ---- */
+
+typedef struct {
+    Uint64 at;
+    int kind, a, b; /* 0 button(a, b=down), 1 touch(a, b=on), 2 knob(a, b deg), 3 wheel(a), 4 replug */
+} act;
+static act queue[32];
+static int queued;
+
+static void later(Uint64 ms, int kind, int a, int b)
+{
+    if (queued < (int)(sizeof queue / sizeof queue[0]))
+        queue[queued++] = (act){SDL_GetTicks() + ms, kind, a, b};
+}
+
+static void run_queue(void)
+{
+    Uint64 now = SDL_GetTicks();
+    for (int i = 0; i < queued;) {
+        if (queue[i].at > now) {
+            i++;
+            continue;
+        }
+        act a = queue[i];
+        queue[i] = queue[--queued];
+        switch (a.kind) {
+        case 0: fdev_button(a.a, a.b); break;
+        case 1: fdev_touch(a.a, a.b); break;
+        case 2: fdev_knob_turn(a.a, a.b); break;
+        case 3: fdev_wheel(a.a); break;
+        case 4: fdev_replug(); break;
+        }
+    }
+}
+
+static void press(Uint64 after, int bit)
+{
+    later(after, 0, bit, 1);
+    later(after + 250, 0, bit, 0); /* longer than libkore2's release debounce */
+}
+
+/* ---- the person ---- */
+
+typedef struct {
+    int stop;                 /* answer STOP to everything */
+    char prompt[120];         /* the one being handled */
+    Uint64 since;             /* when it appeared */
+    int step;                 /* how far its handling got */
+    int walk_seen, walk_bad;  /* LED walk: prompts compared, mismatches */
+    uint8_t lcd_a[1024];      /* the splash, first look */
+    int replugged;
+    Uint64 stock_press_at;
+    char said[8][120];        /* what the person decided, and why */
+    int n_said;
+} person;
+
+static void say(person *p, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    char b[120];
+    vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    printf("person: %s\n", b);
+    if (p->n_said < 8)
+        SDL_strlcpy(p->said[p->n_said++], b, sizeof p->said[0]);
+}
+
+static int lit_pixels(const uint8_t *fb)
+{
+    int n = 0;
+    for (int i = 0; i < 1024; i++)
+        for (uint8_t b = fb[i]; b; b &= (uint8_t)(b - 1))
+            n++;
+    return n;
+}
+
+static int named(const fw_status *st, const char *name)
+{
+    for (int i = 0; i < st->n_check; i++)
+        if (!strcmp(st->check[i].name, name))
+            return i;
+    return -1;
+}
+
+static void person_step(person *p, const fw_status *st, source *src)
+{
+    Uint64 now = SDL_GetTicks();
+    if (strcmp(st->prompt, p->prompt)) {
+        SDL_strlcpy(p->prompt, st->prompt, sizeof p->prompt);
+        p->since = now;
+        p->step = 0;
+    }
+    Uint64 age = now - p->since;
+    uint8_t leds[32], lcd[1024];
+    if (!strncmp(p->prompt, "LED walk", 8)) {
+        if (p->step == 0 && age >= 150 && st->led_show) { /* the 0c has gone out by then */
+            fdev_leds(leds);
+            p->walk_seen++;
+            if (memcmp(leds, st->led, sizeof leds)) {
+                p->walk_bad++;
+                printf("person: %s: the panel differs\n", p->prompt);
+            }
+            p->step = 1;
+        }
+    } else if (!strncmp(p->prompt, "Did every LED light", 19)) {
+        if (p->step == 0 && age >= 400) {
+            char why[80];
+            snprintf(why, sizeof why, "%d of 33 walk steps compared, %d differed", p->walk_seen, p->walk_bad);
+            say(p, "LEDs: %s (%s)", p->walk_seen == 33 && !p->walk_bad && !p->stop ? "PLAY" : "STOP", why);
+            press(0, p->walk_seen == 33 && !p->walk_bad && !p->stop ? IO_PLAY : IO_STOP);
+            p->step = 1;
+        }
+    } else if (!strncmp(p->prompt, "Does the display show moving", 28)) {
+        if (p->step == 0 && age >= 300) {
+            fdev_lcd(p->lcd_a);
+            p->step = 1;
+        } else if (p->step == 1 && age >= 1300) {
+            int on = fdev_lcd(lcd);
+            fdev_leds(leds);
+            int moving = memcmp(lcd, p->lcd_a, sizeof lcd) != 0, px = lit_pixels(lcd);
+            char why[100];
+            snprintf(why, sizeof why, "display %s, backlight %u, %d pixels lit, %s", on ? "on" : "OFF", leds[30], px,
+                     moving ? "moving" : "NOT moving");
+            int yes = on && leds[30] && px > 50 && moving;
+            say(p, "splash: %s (%s)", yes && !p->stop ? "PLAY" : "STOP", why);
+            press(0, yes && !p->stop ? IO_PLAY : IO_STOP);
+            p->step = 2;
+        }
+    } else if (!strncmp(p->prompt, "Does the display show the picture", 33)) {
+        if (p->step == 0 && age >= 300 && st->lcd_show) {
+            int on = fdev_lcd(lcd), diff = 0;
+            for (int i = 0; i < 1024; i++)
+                diff += lcd[i] != st->lcd[i];
+            char why[100];
+            snprintf(why, sizeof why, "display %s, %d of 1024 bytes differ from the screen's", on ? "on" : "OFF", diff);
+            int yes = on && !diff;
+            say(p, "picture: %s (%s)", yes && !p->stop ? "PLAY" : "STOP", why);
+            press(0, yes && !p->stop ? IO_PLAY : IO_STOP);
+            p->step = 1;
+        }
+    } else if (!strncmp(p->prompt, "On the KORE 2: press a button", 29)) {
+        /* In M3 this comes straight after the peek, which restarts the clone:
+         * wait until the live view has it again, and try again every 3 s for
+         * as long as the bench keeps asking, as a person would. */
+        if ((source_bcd(src) >> 8) != 0xA0)
+            p->since = now;
+        else if (age >= 500 + 3000 * (Uint64)p->step) {
+            if (!p->step)
+                say(p, "controls: a button, a touch on knob 1, knob 1 a quarter turn, the wheel 3 clicks");
+            press(0, IO_ANY);
+            later(600, 1, 0, 1);
+            later(900, 1, 0, 0);
+            later(1200, 2, 0, 90);
+            later(1700, 3, 3, 0);
+            p->step++;
+        }
+    }
+    /* the replug: once nothing but it is left to do */
+    int r = named(st, "Replug: stock is back");
+    if (r >= 0 && st->check[r].st == CK_RUN && !st->busy && !st->prompt[0] && !queued) {
+        int open = 0;
+        for (int i = 0; i < st->n_check; i++)
+            open += i != r && (st->check[i].st == CK_WAIT || st->check[i].st == CK_RUN);
+        if (!open && !p->replugged) {
+            say(p, "replug the KORE 2");
+            later(200, 4, 0, 0);
+            p->replugged = 1;
+        } else if (p->replugged && source_bcd(src) == 0x0008 && now >= p->stock_press_at) {
+            press(300, IO_ANY); /* again every 2 s, until the bench has seen it */
+            p->stock_press_at = now + 2000;
+        }
+    }
+}
+
+/* ---- main ---- */
+
+static int expected(const char *name, int cable, int stop)
+{
+    if (!cable && !strcmp(name, "MIDI loop: OUT -> IN"))
+        return CK_SKIP;
+    if (stop && (!strcmp(name, "LEDs: panel = screen") || !strcmp(name, "Display: splash") ||
+                 !strcmp(name, "Display: host picture")))
+        return CK_FAIL;
+    return CK_PASS;
+}
+
+int main(int argc, char **argv)
+{
+    const char *dir = "../fw/build", *log = NULL;
+    int cable = 1;
+    person p = {0};
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--no-cable"))
+            cable = 0;
+        else if (!strcmp(argv[i], "--stop"))
+            p.stop = 1;
+        else if (!strcmp(argv[i], "--fw-dir") && i + 1 < argc)
+            dir = argv[++i];
+        else if (!strcmp(argv[i], "--log") && i + 1 < argc)
+            log = argv[++i];
+        else {
+            fprintf(stderr, "usage: %s [--no-cable] [--stop] [--fw-dir DIR] [--log FILE]\n", argv[0]);
+            return 2;
+        }
+    }
+    char image[16], logpath[600];
+    snprintf(image, sizeof image, "m%d.ihx", MILESTONE);
+    snprintf(logpath, sizeof logpath, "%s", log ? log : "build/bench.log");
+    static fw_entry list[64];
+    int n = fw_scan(dir, list, 64), e = -1;
+    for (int i = 0; i < n; i++)
+        if (!strcmp(list[i].name, image))
+            e = i;
+    if (e < 0 || !list[e].ok) {
+        fprintf(stderr, "no usable %s in %s (make -C fw first)\n", image, dir);
+        return 2;
+    }
+    printf("bench: %s (%s) against the fake KORE 2, %s\n", image, fw_test_name(list[e].test),
+           cable ? "MIDI cable OUT -> IN" : "no MIDI cable");
+
+    fdev_start(cable);
+    layout_init();
+    static ui_state ui;
+    ui_init(&ui);
+    source *src = source_start_live(1);
+    fw_worker *fw = fw_create();
+    fw_set_source(fw, src);
+    for (int i = 0; i < 100 && source_bcd(src) != 0x0008; i++) /* stock's start takes 1.5 s off the bus */
+        SDL_Delay(50);
+    if (source_bcd(src) != 0x0008) {
+        fprintf(stderr, "the live view never saw stock: %s\n", fdev_trouble());
+        return 1;
+    }
+    fw_start_load(fw, &list[e]);
+
+    static fw_status st;
+    Uint64 start = SDL_GetTicks(), last = start;
+    int done = 0;
+    char last_line[FW_LOGW] = "";
+    while (!done && SDL_GetTicks() - start < RUN_MS) {
+        timed_event te[128];
+        int k;
+        while ((k = source_poll(src, te, 128)) > 0)
+            for (int i = 0; i < k; i++)
+                ui_apply(&ui, &te[i]);
+        Uint64 now = SDL_GetTicks();
+        ui_tick(&ui, (float)(now - last));
+        last = now;
+        char detail[160];
+        fw_seen seen = {source_status(src, detail, sizeof detail) == SRC_LIVE, source_bcd(src), ui.n_events, {0},
+                        ui.down};
+        memcpy(seen.kind, ui.n_kind, sizeof seen.kind);
+        fw_observe_source(fw, &seen);
+        fw_get(fw, &st);
+        if (st.log_n && strcmp(st.log[st.log_n - 1], last_line)) { /* the newest line (SAVE LOG keeps them all) */
+            SDL_strlcpy(last_line, st.log[st.log_n - 1], sizeof last_line);
+            printf("  | %s\n", last_line);
+        }
+        person_step(&p, &st, src);
+        run_queue();
+        done = !st.busy && st.n_check > 0 && !queued;
+        for (int i = 0; i < st.n_check && done; i++)
+            done = st.check[i].st != CK_WAIT && st.check[i].st != CK_RUN;
+        SDL_Delay(16);
+    }
+
+    int bad = 0;
+    printf("\nchecks: %s\n", st.title);
+    static const char *const tag[] = {"[    ]", "[ .. ]", "[PASS]", "[FAIL]", "[skip]"};
+    for (int i = 0; i < st.n_check; i++) {
+        int want = expected(st.check[i].name, cable, p.stop), ok = (int)st.check[i].st == want;
+        bad += !ok;
+        printf("  %s %-26s %-48s%s\n", tag[st.check[i].st], st.check[i].name, st.check[i].note,
+               ok ? "" : want == CK_PASS ? "  <- expected PASS" : want == CK_SKIP ? "  <- expected skip" : "  <- expected FAIL");
+    }
+    if (!done)
+        printf("  (stopped after %d s with checks still open)\n", RUN_MS / 1000);
+    if (fdev_trouble()[0])
+        printf("fake device: %s\n", fdev_trouble());
+    char err[200];
+    if (fw_save_log(fw, logpath, err, sizeof err))
+        fprintf(stderr, "log: %s\n", err);
+    else
+        printf("log: %s\n", logpath);
+    fw_destroy(fw);
+    source_stop(src);
+    fdev_stop();
+    int ok = done && !bad;
+    printf("%s: %s\n", image, ok ? "every check as expected" : "NOT as expected");
+    return ok ? 0 : 1;
+}

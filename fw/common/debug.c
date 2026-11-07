@@ -68,10 +68,21 @@ struct fwa_debug {
     uint8_t midi_dropped, midi_timeouts, midi_w, midi_r;
     uint8_t scon0, t2con, rcap2h, rcap2l, ie, ip;
 #endif
-};
+}
+#ifdef FX2_HOST_TEST
+__attribute__((packed))
+#endif
+;
 
-/* SDCC lays structs out without padding, so the offsets in debug.h hold. */
+/* SDCC lays structs out without padding, so the offsets in debug.h hold. The
+ * host build (kore2view/tests' fake device) packs it to match and keeps it in
+ * the mock RAM, where a peek over 0xA0 finds it. */
+#ifdef FX2_HOST_TEST
+#define dbg (*(volatile struct fwa_debug *)FX2_XBUF(DEBUG_ADDR))
+_Static_assert(sizeof(struct fwa_debug) == DEBUG_LEN, "the block's layout differs from debug.h's");
+#else
 __xdata __at(DEBUG_ADDR) volatile struct fwa_debug dbg;
+#endif
 
 #define FLAG_HS 0x01
 #define FLAG_CONFIGURED 0x02

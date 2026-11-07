@@ -91,4 +91,6 @@ Other approximations: the rear plate shows the jacks only in their order (the ph
 
 `source.c` runs one thread (live USB or file replay) and fills a queue; `ui.c` turns events into state and log lines; `layout.c` is the widget table; `draw.c` renders; `main.c` is the SDL loop. `fw.c` lists the images and runs load/peek jobs and their checks on a worker thread; `fwpanel.c` draws the firmware column and handles its clicks. Replay drives libkore2's debounce with a file-time clock, so releases behave as they did live.
 
+`make -j8 bench` runs the firmware bench's checks for M2 to M6 with no device, against a fake libusb whose KORE 2 runs `fw/common` under gcc, with a scripted person answering from what the fake's LEDs and LCD show (`tests/README.md`). Run it after any change to `fw.c`; the M6 crash on the unit (17 checks in a 16-entry table, fixed in `1f7315a`) is what it is there to catch.
+
 `--screenshot OUT.bmp [--after SECONDS]` saves one frame and exits; with `SDL_VIDEO_DRIVER=offscreen` it runs without a window, which is how the replay checks above were done.

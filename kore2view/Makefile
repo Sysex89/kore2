@@ -19,7 +19,77 @@ FORCE:
 kore2view: $(SRC) $(HDR) ../libkore2/libkore2.a
 	$(CC) $(CFLAGS) -o $@ $(SRC) $(LIBS)
 
-clean:
-	rm -f kore2view
+# ---- the bench against a fake KORE 2 (tests/README.md) ----
+# build/bench_m<N> runs src/fw.c's checks for fw/build/m<N>.ihx with libusb
+# replaced by tests/fake_usb.c and the device by tests/fake_dev.c, which runs
+# fw/common under gcc: the clone at milestone N, and stock (fw/common at M6
+# level, bcdDevice 0x0008) renamed stock_* so both link into one program.
+FWC        := ../fw/common
+FAKE_FLAGS := -std=gnu11 -O1 -g -Wall -Wextra -DFX2_HOST_TEST -I$(FWC)
+FWC_H      := $(wildcard $(FWC)/*.h)
+STOCK_SRC  := usb desc ep1 inputs outputs lcd midi
+STOCK_DEF  := -DFWA_BCD=0x0008 -DFWA_INPUTS -DFWA_OUTPUTS -DFWA_LCD -DFWA_MIDI
+CLONE_SRC_2 := usb desc ep1 debug
+CLONE_SRC_3 := $(CLONE_SRC_2) inputs
+CLONE_SRC_4 := $(CLONE_SRC_3) outputs
+CLONE_SRC_5 := $(CLONE_SRC_4) lcd gfx splash
+CLONE_SRC_6 := $(CLONE_SRC_5) midi
+CLONE_DEF_2 := -DFWA_BCD=0xA002
+CLONE_DEF_3 := -DFWA_BCD=0xA003 -DFWA_INPUTS
+CLONE_DEF_4 := -DFWA_BCD=0xA004 -DFWA_INPUTS -DFWA_OUTPUTS
+CLONE_DEF_5 := -DFWA_BCD=0xA005 -DFWA_INPUTS -DFWA_OUTPUTS -DFWA_LCD -DFWA_SPLASH
+CLONE_DEF_6 := -DFWA_BCD=0xA006 -DFWA_INPUTS -DFWA_OUTPUTS -DFWA_LCD -DFWA_SPLASH -DFWA_MIDI
+BENCH_MS   := 2 3 4 5 6
+BENCH_SRC  := src/fw.c src/source.c src/ui.c src/layout.c tests/bench.c tests/fake_usb.c
+FAKE_DEPS  := tests/fake_dev.c tests/fake_dev.h $(FWC_H) ../libkore2/include/kore2.h
 
-.PHONY: all clean FORCE
+# One object per copy of the firmware. Its zero-initialised globals go into a
+# section of their own (fw_*_bss), which fake_dev.c clears at every restart as
+# SDCC's startup clears RAM. Stock's symbols get the prefix stock_, except the
+# ones it only refers to (the model's hooks, libc), which keep their names.
+build/fake/stock.o: $(addprefix $(FWC)/,$(addsuffix .c,$(STOCK_SRC))) $(FWC_H)
+	mkdir -p build/fake/stock
+	for f in $(STOCK_SRC); do $(CC) $(FAKE_FLAGS) $(STOCK_DEF) -c -o build/fake/stock/$$f.o $(FWC)/$$f.c || exit 1; done
+	ld -r -o build/fake/stock/all.o $(patsubst %,build/fake/stock/%.o,$(STOCK_SRC))
+	nm -u build/fake/stock/all.o | awk '{print "stock_" $$2 " " $$2}' > build/fake/stock/keep
+	objcopy --prefix-symbols=stock_ build/fake/stock/all.o build/fake/stock/prefixed.o
+	objcopy --redefine-syms=build/fake/stock/keep --rename-section .bss=fw_stock_bss build/fake/stock/prefixed.o $@
+
+define BENCH_template
+build/fake/clone$(1).o: $$(addprefix $(FWC)/,$$(addsuffix .c,$$(CLONE_SRC_$(1)))) $(FWC_H)
+	mkdir -p build/fake/clone$(1)
+	for f in $$(CLONE_SRC_$(1)); do $$(CC) $$(FAKE_FLAGS) $$(CLONE_DEF_$(1)) -c -o build/fake/clone$(1)/$$$$f.o $(FWC)/$$$$f.c || exit 1; done
+	ld -r -o build/fake/clone$(1)/all.o $$(patsubst %,build/fake/clone$(1)/%.o,$$(CLONE_SRC_$(1)))
+	objcopy --rename-section .bss=fw_clone_bss build/fake/clone$(1)/all.o $$@
+
+build/bench_m$(1): $(BENCH_SRC) $(HDR) $(FAKE_DEPS) build/fake/clone$(1).o build/fake/stock.o ../libkore2/libkore2.a
+	$$(CC) $$(FAKE_FLAGS) $$(CLONE_DEF_$(1)) -DMILESTONE=$(1) -I../libkore2/include -c -o build/fake/fake_dev$(1).o tests/fake_dev.c
+	$$(CC) $$(CFLAGS) -DMILESTONE=$(1) -o $$@ $(BENCH_SRC) build/fake/fake_dev$(1).o build/fake/clone$(1).o \
+		build/fake/stock.o ../libkore2/libkore2.a $$(shell pkg-config --libs sdl3) -lpthread -lm
+
+# bench-m<N>: one run; prints the checklist, keeps the output and the whole log in build/
+bench-m$(1): build/bench_m$(1)
+	@./build/bench_m$(1) --log build/bench-m$(1).log > build/bench-m$(1).out 2>&1; rc=$$$$?; \
+		sed -n '/^checks:/,$$$$p' build/bench-m$(1).out; exit $$$$rc
+endef
+$(foreach m,$(BENCH_MS),$(eval $(call BENCH_template,$(m))))
+
+# The person answering STOP (M5: the three questions must fail), and M6 without the MIDI cable.
+bench-m5-stop: build/bench_m5
+	@./build/bench_m5 --stop --log build/bench-m5-stop.log > build/bench-m5-stop.out 2>&1; rc=$$?; \
+		sed -n '/^checks:/,$$p' build/bench-m5-stop.out; exit $$rc
+bench-m6-nocable: build/bench_m6
+	@./build/bench_m6 --no-cable --log build/bench-m6-nocable.log > build/bench-m6-nocable.out 2>&1; rc=$$?; \
+		sed -n '/^checks:/,$$p' build/bench-m6-nocable.out; exit $$rc
+
+fw-images: FORCE
+	$(MAKE) -C ../fw all
+
+# Every run; a minute or two of real time each, so run them side by side: make -j8 bench
+bench: fw-images
+	$(MAKE) $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable
+
+clean:
+	rm -f kore2view build/bench_m? build/bench-m* build/fake/*.o build/fake/stock/* build/fake/clone?/*
+
+.PHONY: all clean FORCE bench fw-images $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable
