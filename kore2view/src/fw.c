@@ -280,7 +280,8 @@ static k2_fx2 *open_dev(fw_worker *w, k2_fx2_info *out)
         wlog(w, "%s", err);
         return NULL;
     }
-    wlog(w, "device 17cc:4712 bcdDevice 0x%04x, bus %u address %u", info.bcd_device, info.bus, info.address);
+    wlog(w, "device %04x:%04x bcdDevice 0x%04x, bus %u address %u", info.vid, info.pid, info.bcd_device, info.bus,
+         info.address);
     SDL_LockMutex(w->lock);
     int refuse = 0;
     if (w->st.dev == DEV_HELD) {
@@ -1821,8 +1822,9 @@ static void load_and_check(fw_worker *w)
     if (clone) {
         /* The reference must be stock: a clone still running would compare with itself. */
         set_check(w, C1_STOCK, CK_RUN, NULL);
-        if (is_clone_bcd(before.bcd_device)) {
-            wlog(w, "the device reports bcdDevice 0x%04x, a fw-A image; replug it so stock runs", before.bcd_device);
+        if (is_clone_bcd(before.bcd_device) || (before.bcd_device >> 8) == 0xB0) {
+            wlog(w, "the device reports bcdDevice 0x%04x, a %s image; replug it so stock runs", before.bcd_device,
+                 is_clone_bcd(before.bcd_device) ? "fw-A" : "fw-B (midi/)");
             set_check(w, C1_STOCK, CK_FAIL, "clone running: replug first");
             skip_from(w, 1);
             k2_fx2_close(f);

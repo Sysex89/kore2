@@ -8,6 +8,7 @@
 !/libkore2/
 !/kore2view/
 !/fw/
+!/midi/
 !/tools/
 !/analysis/
 !/captures/
@@ -30,3 +31,4 @@ __pycache__/
 /kore2view/kore2view-log-*.txt
 /kore2view/build/
 /fw/build/
+/midi/build/

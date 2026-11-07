@@ -11,6 +11,8 @@
 #define CPUCS 0xE600
 #define VID 0x17cc /* same as K2_VID in kore2.h; not included so the probe kit needs only this pair */
 #define PID 0x4712
+#define FWB_VID 0x1209 /* fw-B (midi/common/desc.h): pid.codes' test PID until the project has its own */
+#define FWB_PID 0x0001
 
 struct k2_fx2 {
     libusb_context *ctx;
@@ -47,20 +49,29 @@ k2_fx2 *k2_fx2_open(k2_fx2_info *info, const char **err)
         free(f);
         return NULL;
     }
+    struct libusb_device_descriptor d;
     f->h = libusb_open_device_with_vid_pid(f->ctx, VID, PID);
+    if (!f->h) { /* fw-B: pid.codes' test ID, so only with fw-B's bcdDevice */
+        f->h = libusb_open_device_with_vid_pid(f->ctx, FWB_VID, FWB_PID);
+        if (f->h && (libusb_get_device_descriptor(libusb_get_device(f->h), &d) < 0 || (d.bcdDevice >> 8) != 0xB0)) {
+            libusb_close(f->h);
+            f->h = NULL;
+        }
+    }
     if (!f->h) {
-        if (err) *err = "cannot open 17cc:4712 (not present, or no permission: try sudo or the udev rule)";
+        if (err) *err = "cannot open 17cc:4712 or fw-B's 1209:0001 (not present, or no permission: try sudo or the udev rule)";
         libusb_exit(f->ctx);
         free(f);
         return NULL;
     }
+    libusb_device *dev = libusb_get_device(f->h);
+    libusb_get_device_descriptor(dev, &d);
     if (info) {
-        struct libusb_device_descriptor d;
-        libusb_device *dev = libusb_get_device(f->h);
-        libusb_get_device_descriptor(dev, &d);
         info->bcd_device = d.bcdDevice;
         info->bus = libusb_get_bus_number(dev);
         info->address = libusb_get_device_address(dev);
+        info->vid = d.idVendor;
+        info->pid = d.idProduct;
     }
     if (err) *err = NULL;
     return f;

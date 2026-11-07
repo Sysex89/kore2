@@ -67,9 +67,14 @@ typedef struct {
 typedef struct {
     uint16_t bcd_device;
     uint8_t bus, address; /* change on every replug */
+    uint16_t vid, pid;    /* 17cc:4712, or 1209:0001 for fw-B */
 } k2_fx2_info;
 
-/* Opens 17cc:4712 without claiming anything. NULL with a reason in *err. */
+/* Opens the KORE 2 without claiming anything: 17cc:4712 (stock and fw-A), or
+ * else 1209:0001 running fw-B (midi/), which is accepted only if its bcdDevice
+ * is 0xB0nn, since 1209:0001 is pid.codes' shared test ID. The 0xA0 request is
+ * answered by the FX2 core whatever runs, so peeks and loads work on both.
+ * NULL with a reason in *err. */
 k2_fx2 *k2_fx2_open(k2_fx2_info *info, const char **err);
 void k2_fx2_close(k2_fx2 *f);
 

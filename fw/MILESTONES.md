@@ -163,6 +163,8 @@ After M6 the clone should replace stock for every feature `libkore2` uses. Recor
 
 ## After parity (sketch, not scheduled)
 
+**Started 2026-11-07 as fw-B in its own tree, `midi/` (plan: `midi/MILESTONES.md`).** The parity table above is still to be written.
+
 - Class-compliant USB-MIDI firmware: new descriptors, knob decode on the 8051 (fixed-point port of `libkore2`'s decode), LED and LCD control over MIDI/SysEx.
 - Persistence in U101 only after A6 (read and back up the EEPROM, with owner approval) and A7 (a recovery path if a bad image is written, e.g. JP2 or an FX2 boot-mode strap, unverified).
 

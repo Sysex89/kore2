@@ -126,7 +126,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s\n", err);
         return 2;
     }
-    printf("bcdDevice 0x%04x\n", info.bcd_device);
+    printf("device %04x:%04x, bcdDevice 0x%04x\n", info.vid, info.pid, info.bcd_device);
 
     int rc;
     if (mode == PEEK) {
