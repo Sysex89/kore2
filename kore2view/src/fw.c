@@ -1666,11 +1666,12 @@ static void m3_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, con
                     wlog(w, "M5: a drawing pass took %.1f ms, more than %.1f ms", d[0x122] * 0.128,
                          M5_DRAW_PASS_MAX * 0.128);
                 /* M6: the clone sent the SysEx and nothing else, received what came back, lost
-                 * nothing, and its UART is set up as stock's */
+                 * nothing, and its UART is set up as stock's. SCON0's low three bits are the
+                 * hardware's: RI, TI, and RB8, which in mode 1 holds the last stop bit (1). */
                 int midi_ok = 1;
                 if (level >= 6) {
                     midi_ok = d[0x0F] >= 6 && le16(d + 0x126) == sizeof MIDI_SYSEX && le16(d + 0x124) == (unsigned)clone.loop_n &&
-                              d[0x12A] == 0 && d[0x12B] == 0 && (d[0x12E] & 0xFC) == 0x50 && d[0x12F] == 0x34 &&
+                              d[0x12A] == 0 && d[0x12B] == 0 && (d[0x12E] & 0xF8) == 0x50 && d[0x12F] == 0x34 &&
                               d[0x130] == 0xFF && d[0x131] == 0xE8 && (d[0x132] & 0x90) == 0x90 && (d[0x133] & 0x10);
                     if (!midi_ok)
                         wlog(w, "M6: the debug block's MIDI part is not what the bench expects (see the midi lines above)");

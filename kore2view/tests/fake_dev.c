@@ -330,13 +330,15 @@ void host_lcd_strobe(uint8_t ioc, uint8_t d)
         lcd_page = lcd_col = 0;
 }
 
-/* A byte leaves at once; with the cable it comes straight back in. */
+/* A byte leaves at once; with the cable it comes straight back in. In mode 1
+ * a received byte also latches its stop bit (1) into RB8, SCON0 bit 2, as on
+ * the unit: after the loop SCON0 reads 54, not 50. */
 void host_uart_tx(uint8_t b)
 {
     SCON0 |= SCON0_TI;
     if (midi_cable) {
         SBUF0 = b;
-        SCON0 |= SCON0_RI;
+        SCON0 |= SCON0_RI | 0x04;
     }
     if ((IE & IE_EA) && (IE & IE_ES0) && fw && fw->uart_isr)
         fw->uart_isr();

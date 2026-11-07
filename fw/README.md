@@ -26,7 +26,7 @@ Detail, acceptance tests, risks and open decisions for each milestone: [`MILESTO
 
 Later milestones may change `common/`, and with it the images of milestones already tested. The tested image stays in git: check out the commit below and `make -C fw` rebuilds it. A commit that changes a tested image says so.
 
-Commit `8e67c31` (2026-11-07) changed every image from M1 on: `common/usb.c` puts stock's sync delay after EP0's byte count, and `common/inputs.c` and `common/splash.c` write TCON's bits one at a time (notes 10.19). M4 and M5 were run on the unit from that commit (the last two rows); M1, M2 and M3 have not been run since and differ from their tested builds. After it, the splash drawn in slices changed M5's image again (MILESTONES M5).
+Commit `8e67c31` (2026-11-07) changed every image from M1 on: `common/usb.c` puts stock's sync delay after EP0's byte count, and `common/inputs.c` and `common/splash.c` write TCON's bits one at a time (notes 10.19). M4 and M5 were run on the unit from that commit (the last two rows); M1, M2 and M3 have not been run since and differ from their tested builds. After it, the splash drawn in slices changed M5's image again (MILESTONES M5). M6 includes the sliced splash; its tested image is the one built at `fa488ab` (the last row).
 
 | Image | Tested on the unit | Built from commit | Size | md5 of the `.ihx` |
 |---|---|---|---|---|
@@ -37,6 +37,7 @@ Commit `8e67c31` (2026-11-07) changed every image from M1 on: `common/usb.c` put
 | `m4.ihx` | 2026-11-05 | `fc62827` | 4,793 B | `89db1758b2d6fba154bfd8d3e31dce83` |
 | `m4.ihx` | 2026-11-07 | `8e67c31` | 4,805 B | `61665ac166646f851ccefee23f79a0db` |
 | `m5.ihx` | 2026-11-07 | `8e67c31` | 11,766 B | `2d8a6c4194ba35442ca6d43c08adc6fd` |
+| `m6.ihx` | 2026-11-07 | `fa488ab` | 13,623 B | `bae633ec109f632dfe69d967c5537d32` |
 
 ## M0 run order (on the unit)
 
