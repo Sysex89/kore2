@@ -90,7 +90,7 @@ KORE 2 → USB → patched `snd-usb-caiaq` (adds the `openkore_lcd_packet` sysfs
 - host-driven LEDs and LCD, with local defaults;
 - the DIN jacks as a second port.
 
-The design takes MIDI from the host on EP2 OUT and sends to it on EP6 IN, not EP1: a high-speed bulk endpoint must declare 512 bytes and EP1 has 64, and a class driver fills packets up to the declared size. bcdDevice is `0xB000` + the milestone. Still RAM-only, loaded through stock with `tools/kore2_load`. libkore2's `k2_fx2_open` also finds `1209:0001`, but only with bcdDevice `0xB0nn`. B0 (enumeration and a loopback on both ports, no panel access) passes its host tests and ucsim run, and is not yet on the unit; `midi/README.md` has the tester's steps.
+The design takes MIDI from the host on EP2 OUT and sends to it on EP6 IN, not EP1: a high-speed bulk endpoint must declare 512 bytes and EP1 has 64, and a class driver fills packets up to the declared size. bcdDevice is `0xB000` + the milestone. Still RAM-only, loaded through stock with `tools/kore2_load`. libkore2's `k2_fx2_open` also finds `1209:0001`, but only with bcdDevice `0xB0nn`. B0 (enumeration and a loopback on both ports, no panel access) passes its host tests and ucsim run, and on 2026-11-07 passed on the tester's unit: it enumerated at high speed, `snd-usb-audio` bound with no errors and listed the two ports, a note and a SysEx echoed, and the debug block's counters matched (`midi/MILESTONES.md` B0). `midi/README.md` has the tester's steps.
 
 ## Host driver and open questions
 

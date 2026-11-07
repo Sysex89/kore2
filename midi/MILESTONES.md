@@ -40,7 +40,7 @@ Copied so far (B0, from `adf55b4`): `fx2regs.h` (extended with EP2 and EP6), `de
 
 ## Milestones
 
-### B0: enumerate as USB-MIDI and echo (built and tested offline 2026-11-07; not yet on the unit)
+### B0: enumerate as USB-MIDI and echo (passed on the unit 2026-11-07)
 
 - **Scope.** The descriptors above, the EP0 requests for two interfaces, the EP2/EP6 stream (`common/umidi.c`), and a loopback: every event the host sends comes back on the same cable. Nothing on the panel is touched: no I2C, no PSoC, no LCD, no UART. So B0 writes nothing but USB registers.
 - **Code.** `common/desc.c`, `usb.c`, `umidi.c`, `debug.c`, `b0/b0.c`.
@@ -49,6 +49,12 @@ Copied so far (B0, from `adf55b4`): `fx2regs.h` (extended with EP2 and EP6), `de
   - `make -C midi sim`: `tests/sim_b0.py` runs the real image in ucsim with the script playing the USB core. A breakpoint after each `EP2BCL` and `EP6BCL` write lets the script load the next OUT packet or collect an IN packet at the moment the core would. It checks the endpoint setup (including REVCTL and the FIFO config set to 0 over junk a previous firmware might leave), the descriptors read from code space, configuration, the loopback of 3 events, padding, a 512-byte packet (8 IN packets over 4 passes), backpressure, and the debug block.
 - **On the unit (the tester; README.md has the commands).** Load from stock; the device comes back as `1209:0001`, and `snd-usb-audio` binds. `amidi -l` lists "KORE 2 MIDI" with two ports; a note and a SysEx sent to each port come back on the same port; the peek shows the counters.
 - **Done when** it enumerates on the unit, the class driver binds without errors in the kernel log, and both ports echo. A second OS (macOS or Windows) is welcome but not required for B0.
+- **On the unit, 2026-11-07 [passed].** The tester loaded `b0.ihx` (built from `0f7696f`) from stock twice, once before and once after a replug; both times the device left the bus and came back in 1 to 2 s as `1209:0001`, bcdDevice `b0.00`, at high speed.
+  - `lsusb -v` showed every descriptor as `desc.c` builds it: config 133 bytes, MS part 97, jacks 1..8 linked as designed, EP2 OUT and EP6 IN at 512 bytes. (`lsusb` labels the class-specific endpoint descriptor's subtype 1 "Invalid"; 1 is MS_GENERAL, as the class requires.)
+  - The kernel log shows no errors: `snd-usb-audio` registered on the first load, and `amidi -l` listed `hw:0,0,0` "KORE 2 MIDI Controls" and `hw:0,0,1` "KORE 2 MIDI MIDI DIN", ALSA's names from the device name and each embedded jack's string.
+  - Echo: `90 3C 7F` on port 1 and `F0 7D 01 02 03 04 05 F7` on port 2 each came back unchanged.
+  - The debug block: `K2B0`, version 1, 1 boot; flags `03` (high speed, configured); 2 bus resets (Linux resets twice while enumerating); 14 SETUPs, 0 stalls; 2 endpoint resets (start and SET_CONFIGURATION; no SET_INTERFACE came); 2 OUT and 2 IN packets, 4 events each way (the note is 1 event, the SysEx 3: CIN 4, 4, 6); 0 skipped. The trace ends with SET_CONFIGURATION 1 and then the string reads for the jack names (strings 1 to 4).
+  - A replug brought stock back (`17cc:4712`, `0.08`).
 
 ### B1: the DIN port (planned)
 
