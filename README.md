@@ -17,7 +17,7 @@ Everything known about the device was learned by reading NI's driver installers 
 | Protocol notes (`docs/`) | USB protocol, LED map, LCD and input reports largely understood |
 | `libkore2` | Decodes buttons, knobs, wheel and touch; pedals are passed through raw |
 | `kore2view` | Input mapping confirmed on the real unit; firmware test bench ran M0 on the unit |
-| `fw/` | First test image (M0) runs on the unit; M1 (USB enumeration) passes on the unit too; M2 (EP1 commands) passes on the unit, and the Linux driver accepts it; M3 (buttons, knobs, wheel, pedals) passes on the unit too: our firmware reads the panel and reports it as stock does; M4 (the panel lights and NI's startup sweep) passes on the unit too, and every light sits where the tables say; M5 (the display, with our firmware's own animated splash until the computer takes the display over) passes on the unit too; M6 (the MIDI jacks) passes on the unit, MIDI looped through a cable on both firmwares |
+| `fw/` | First test image (M0) runs on the unit; M1 (USB enumeration) passes on the unit too; M2 (EP1 commands) passes on the unit, and the Linux driver accepts it; M3 (buttons, knobs, wheel, pedals) passes on the unit too: our firmware reads the panel and reports it as stock does; M4 (the panel lights and NI's startup sweep) passes on the unit too, and every light sits where the tables say; M5 (the display, with our firmware's own animated splash until the computer takes the display over) passes on the unit too; M6 (the MIDI jacks) passes on the unit, MIDI looped through a cable on both firmwares. EE, a tool image that reads the controller's boot EEPROM into RAM so each unit's original firmware can be backed up before anything is ever written, is built and tested offline and waits for the unit |
 | `midi/` | fw-B, a new firmware that makes the controller a standard USB-MIDI device, needing no NI driver: B0 (it enumerates as USB-MIDI and echoes what it receives) passed on the unit; B1 (the 5-pin MIDI jacks as a second port) passed on the unit too: a 2 KB SysEx went out of MIDI OUT and came back in through MIDI IN unchanged |
 
 **Safety.** The controller boots from a small EEPROM, and its panel runs on five PSoC chips. Nothing in this project writes either of them. Test firmware goes into the USB chip's RAM only, so **unplugging the controller always brings the original firmware back**.
@@ -76,6 +76,14 @@ M0 is a tiny program that does nothing but count. It proves that our own code ca
    - anything the controller itself did (lights, display) that looked odd.
 
 If anything shows **FAIL**, or the header turns red: click **SAVE LOG** first, then unplug the controller, wait 5 seconds, plug it back in, and send the same things. Nothing in this test can change the controller permanently.
+
+### Test firmware EE (the EEPROM backup)
+
+EE is not a step of the clone: it reads the small memory chip the controller boots from (U101) into the USB chip's RAM, and the app saves a copy. Nothing is written to that chip, now or by this image ever: it contains no code that could. Pull, then `make -C kore2view && make -C fw`, run `sudo ./kore2view --detach`, pick `eedump.ihx` and click LOAD twice. The panel goes dark (this image has no USB code, like M0). Then:
+
+1. Wait about 10 seconds: the bench reads the copy twice, checks it, and writes a file named like `u101-20261108-194512.bin` into the `kore2view/` folder.
+2. Unplug, wait 5 seconds, plug back in, press a button, wait for the last line to read **PASS**.
+3. Click **SAVE LOG**. Send back the log, a screenshot, and the `u101-...bin` file. **That file contains your controller's serial number: send it to the project owner directly, not to a public place.**
 
 ### Test firmware M5
 

@@ -77,4 +77,14 @@ Build (Fedora):
    If any step prints "8051 LEFT IN RESET", just unplug and replug and send
    the output. Send back the full output of every step.
 
+7) (kore2_load 0.8.0 and fw/build/eedump.ihx: a backup of the boot EEPROM, read only.)
+   Easiest from kore2view (README.md "Test firmware EE"). By hand:
+     sudo ./kore2_load load eedump.ihx --yes-load-ram
+     sleep 3
+     sudo ./kore2_load peek 0x1800 0x2638 --out u101-raw.bin
+   The first 8192 bytes of the file are the EEPROM, the last 56 the image's
+   status block (fw/eedump/eedump.h). The image reads the chip and nothing
+   else; it contains no code that can write it. Then unplug and replug.
+   The file holds the unit's serial number: send it to the owner only.
+
 Send back the full output of everything you ran (and kore2_ram.bin if it was made).

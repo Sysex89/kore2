@@ -16,10 +16,10 @@ FX2INC  := $(if $(wildcard kore2_fx2.c),.,$(FX2DIR)/include)
 
 all: kore2_probe kore2_info kore2_a0 kore2_i2c kore2_load
 
-kore2_probe kore2_info kore2_a0 kore2_i2c: %: %.c
+kore2_probe kore2_info kore2_a0 kore2_i2c: %: %.c VERSION
 	$(CC) $(CFLAGS) -o $@ $< $(LIBUSB)
 
-kore2_load: kore2_load.c $(FX2SRC) $(FX2INC)/kore2_fx2.h
+kore2_load: kore2_load.c $(FX2SRC) $(FX2INC)/kore2_fx2.h VERSION
 	$(CC) $(CFLAGS) -I$(FX2INC) -o $@ kore2_load.c $(FX2SRC) $(LIBUSB)
 
 clean:

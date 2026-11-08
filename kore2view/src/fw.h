@@ -7,7 +7,8 @@
  * What it writes: FX2 RAM below 0x4000 and CPUCS = 0/1, through 0xA0 only
  * (kore2_fx2.h); for M4 also EP1 commands 0c (LEDs) and 0f (NI's default
  * config), which NI's own host sends on every connect; for M5 also 08 (the
- * LCD: NI's init and one picture). Never the EEPROM. A replug restores stock.
+ * LCD: NI's init and one picture). Never the EEPROM: the EE image reads it
+ * (fw/eedump), and the bench only peeks the result. A replug restores stock.
  */
 #ifndef FW_H
 #define FW_H
@@ -27,6 +28,7 @@ typedef enum {
     FW_TEST_M4,   /* fw/m4: as M3, plus 0c/0f compared with stock's, the write counters, and an LED walk (M4) */
     FW_TEST_M5,   /* fw/m5: as M4, plus 08, the splash and a picture sent by the host, both judged by the person (M5) */
     FW_TEST_M6,   /* fw/m6: as M5, plus 06/07 compared with stock's, and MIDI OUT looped to MIDI IN if a cable is there (M6) */
+    FW_TEST_EEDUMP, /* fw/eedump: the U101 EEPROM read into RAM by the image, peeked twice, decoded and saved (EE) */
 } fw_test;
 
 typedef struct {

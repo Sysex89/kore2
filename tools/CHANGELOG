@@ -1,3 +1,4 @@
+0.8.0  kore2_load: peek takes --out FILE (the bytes to a file, the screen shows the first 64), for the EE image's 8 KB EEPROM dump (fw/eedump). Reads RAM only, as before.
 0.7.0  kore2_load: device code moved to libkore2 (kore2_fx2.c, kore2_ihex.c, shipped in the tarball) and shared
        with kore2view's firmware column. Same commands, messages and exit codes.
 0.6.0  kore2_load: RAM-only firmware loader (check, peek, ramtest --yes-write-ram, load --yes-load-ram) for fw/. Releases only when RAM verified, else leaves the 8051 held.

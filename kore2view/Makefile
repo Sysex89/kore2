@@ -74,6 +74,24 @@ bench-m$(1): build/bench_m$(1)
 endef
 $(foreach m,$(BENCH_MS),$(eval $(call BENCH_template,$(m))))
 
+# EE, the U101 dumper (fw/eedump): no stock-clone pairing; the fake's U101 is a
+# 24C64 at 0x51 with a made-up C2 image, and fake_dev.c runs eedump_run() as
+# the image's boot.
+EED := ../fw/eedump
+build/fake/cloneEE.o: $(EED)/eedump.c $(EED)/eedump.h $(FWC_H)
+	mkdir -p build/fake/cloneEE
+	$(CC) $(FAKE_FLAGS) -DFWA_EEPROM -I$(EED) -c -o build/fake/cloneEE/eedump.o $(EED)/eedump.c
+	objcopy --rename-section .bss=fw_clone_bss build/fake/cloneEE/eedump.o $@
+
+build/bench_ee: $(BENCH_SRC) $(HDR) $(FAKE_DEPS) $(EED)/eedump.h build/fake/cloneEE.o build/fake/stock.o ../libkore2/libkore2.a
+	$(CC) $(FAKE_FLAGS) -DEEDUMP -DMILESTONE=0 -DFWA_BCD=0 -I$(EED) -I../libkore2/include -c -o build/fake/fake_devEE.o tests/fake_dev.c
+	$(CC) $(CFLAGS) -DEEDUMP -DMILESTONE=0 -o $@ $(BENCH_SRC) build/fake/fake_devEE.o build/fake/cloneEE.o \
+		build/fake/stock.o ../libkore2/libkore2.a $(shell pkg-config --libs sdl3) -lpthread -lm
+
+bench-ee: build/bench_ee
+	@./build/bench_ee --log build/bench-ee.log > build/bench-ee.out 2>&1; rc=$$?; \
+		sed -n '/^checks:/,$$p' build/bench-ee.out; exit $$rc
+
 # The person answering STOP (M5: the three questions must fail), and M6 without the MIDI cable.
 bench-m5-stop: build/bench_m5
 	@./build/bench_m5 --stop --log build/bench-m5-stop.log > build/bench-m5-stop.out 2>&1; rc=$$?; \
@@ -87,9 +105,9 @@ fw-images: FORCE
 
 # Every run; a minute or two of real time each, so run them side by side: make -j8 bench
 bench: fw-images
-	$(MAKE) $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable
+	$(MAKE) $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable bench-ee
 
 clean:
-	rm -f kore2view build/bench_m? build/bench-m* build/fake/*.o build/fake/stock/* build/fake/clone?/*
+	rm -f kore2view build/bench_m? build/bench_ee build/bench-m* build/bench-ee* build/fake/*.o build/fake/stock/* build/fake/clone*/*
 
-.PHONY: all clean FORCE bench fw-images $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable
+.PHONY: all clean FORCE bench fw-images $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable bench-ee

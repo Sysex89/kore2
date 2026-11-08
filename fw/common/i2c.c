@@ -81,6 +81,29 @@ fail:
     return st;
 }
 
+#ifdef FWA_EEPROM
+uint8_t i2c_read_at(uint8_t addr7, uint8_t abytes, uint16_t addr, volatile __xdata uint8_t *buf, uint8_t len)
+{
+    uint8_t st;
+    I2CS_SET(I2CS_START);
+    st = put((uint8_t)(addr7 << 1)); /* a write: it only sets the part's address pointer */
+    if (st == I2C_OK && abytes == 2)
+        st = put((uint8_t)(addr >> 8));
+    if (st == I2C_OK)
+        st = put((uint8_t)addr);
+    if (st != I2C_OK) {
+        I2CS_SET(I2CS_STOP);
+        while (I2CS_GET() & I2CS_STOP)
+            ;
+        return st;
+    }
+    /* i2c_read sets START again before its address byte; with no STOP sent
+     * the controller puts a repeated START on the bus (FX2 TRM, I2C
+     * controller; the same sequence Cypress's own EEPROM read uses). */
+    return i2c_read((uint8_t)(addr7 << 1 | 1), buf, len);
+}
+#endif
+
 #ifdef FWA_OUTPUTS
 uint8_t i2c_write(uint8_t addr8, volatile __xdata uint8_t *buf, uint8_t len)
 {

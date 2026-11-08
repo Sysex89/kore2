@@ -238,7 +238,11 @@ int main(int argc, char **argv)
         }
     }
     char image[16], logpath[600];
+#ifdef EEDUMP
+    snprintf(image, sizeof image, "eedump.ihx");
+#else
     snprintf(image, sizeof image, "m%d.ihx", MILESTONE);
+#endif
     snprintf(logpath, sizeof logpath, "%s", log ? log : "build/bench.log");
     static fw_entry list[64];
     int n = fw_scan(dir, list, 64), e = -1;

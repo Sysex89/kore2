@@ -54,10 +54,26 @@ COMMON5_H = $(COMMON4_H) common/lcd.h common/gfx.h common/splash.h
 COMMON6 = $(COMMON5) common/midi.c
 COMMON6_H = $(COMMON5_H) common/midi.h
 
-all: build/m0.ihx build/m1.ihx build/m2.ihx build/m3.ihx build/m4.ihx build/m5.ihx build/m6.ihx
+all: build/m0.ihx build/m1.ihx build/m2.ihx build/m3.ihx build/m4.ihx build/m5.ihx build/m6.ihx build/eedump.ihx
 
-build build/m1 build/m2 build/m3 build/m4 build/m5 build/m6 build/splash:
+build build/m1 build/m2 build/m3 build/m4 build/m5 build/m6 build/eedump build/splash:
 	mkdir -p $@
+
+# EE, the U101 dumper (eedump/): no USB, like M0; the I2C driver with the
+# EEPROM read (FWA_EEPROM) and delay.c. Code below 0x1000, the 8 KB buffer at
+# 0x1800..0x37FF, variables at 0x3800, the status block at 0x3E00.
+SDFLAGS_EE = -mmcs51 --model-small --code-loc 0x0000 --code-size 0x1000 --xram-loc 0x3800 --xram-size 0x0600 --iram-size 256 -DFWA_EEPROM
+EE_SRC = eedump/eedump.c common/i2c.c common/delay.c
+EE_H = eedump/eedump.h common/i2c.h common/fx2regs.h common/usb.h
+EE_REL = build/eedump/eedump.rel build/eedump/i2c.rel build/eedump/delay.rel
+build/eedump/%.rel: eedump/%.c $(EE_H) | build/eedump
+	$(SDCC) $(SDFLAGS_EE) -Icommon -c -o $@ $<
+build/eedump/%.rel: common/%.c $(EE_H) | build/eedump
+	$(SDCC) $(SDFLAGS_EE) -Icommon -c -o $@ $<
+build/eedump.ihx: $(EE_REL)
+	$(SDCC) $(SDFLAGS_EE) -o build/eedump/eedump.ihx $(EE_REL)
+	$(call no_p2_segments,build/eedump/eedump.map)
+	cp build/eedump/eedump.ihx $@
 
 build/m0.ihx: m0/m0.c | build
 	$(SDCC) $(SDFLAGS_M0) -o build/ $<
@@ -159,13 +175,19 @@ build/test_lcd: $(M5_TEST_SRC) $(COMMON5_H) | build
 build/test_midi: tests/test_midi.c common/midi.c common/ep1.c $(COMMON6_H) | build
 	$(CC) $(CFLAGS) -DFX2_HOST_TEST -DFWA_INPUTS -DFWA_MIDI -Icommon -o $@ tests/test_midi.c common/midi.c common/ep1.c
 
-test: build/test_usb build/test_ep1 build/test_inputs build/test_outputs build/test_lcd build/test_midi
+# EE: eedump.c and i2c.c's EEPROM read against a model of the controller with
+# 24Cxx parts on the bus, which also checks that no data byte is ever written.
+build/test_eedump: tests/test_eedump.c eedump/eedump.c common/i2c.c eedump/eedump.h common/i2c.h common/fx2regs.h | build
+	$(CC) $(CFLAGS) -DFX2_HOST_TEST -DFWA_EEPROM -Icommon -Ieedump -o $@ tests/test_eedump.c eedump/eedump.c common/i2c.c
+
+test: build/test_usb build/test_ep1 build/test_inputs build/test_outputs build/test_lcd build/test_midi build/test_eedump
 	./build/test_usb
 	./build/test_ep1
 	./build/test_inputs
 	./build/test_outputs
 	./build/test_lcd
 	./build/test_midi
+	./build/test_eedump
 
 # The splash's scenes as pictures (PGM, 4x scale), rendered by the host build
 # through the controller model: build/splash/scene<s>-<frame>.pgm.
@@ -173,7 +195,8 @@ splash: build/test_lcd | build/splash
 	./build/test_lcd --render build/splash
 
 # The real images in SDCC's 8051 simulator (needs s51 from the sdcc package).
-sim: build/m1.ihx build/m2.ihx build/m3.ihx build/m4.ihx build/m5.ihx build/m6.ihx
+sim: build/m1.ihx build/m2.ihx build/m3.ihx build/m4.ihx build/m5.ihx build/m6.ihx build/eedump.ihx
+	python3 -I tests/sim_eedump.py build/eedump.ihx build/eedump
 	python3 -I tests/sim_m1.py build/m1.ihx build/m1/m1.rst
 	python3 -I tests/sim_m2.py build/m2.ihx build/m2/m2.rst
 	python3 -I tests/sim_m3.py build/m3.ihx build/m3
@@ -184,4 +207,8 @@ sim: build/m1.ihx build/m2.ihx build/m3.ihx build/m4.ihx build/m5.ihx build/m6.i
 clean:
 	rm -rf build
 
-.PHONY: all clean test sim splash
+# EE alone (the whole sim takes ten minutes because of M5)
+sim-eedump: build/eedump.ihx
+	python3 -I tests/sim_eedump.py build/eedump.ihx build/eedump
+
+.PHONY: all clean test sim sim-eedump splash

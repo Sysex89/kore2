@@ -4,7 +4,8 @@
  * firmware in fw/. Needs the 0xA0 path that kore2_a0 has already shown to work.
  *
  *   kore2_load check FILE.ihx                     parse only, no USB
- *   kore2_load peek <addr> <len>                  hold the 8051, read RAM, ALWAYS release
+ *   kore2_load peek <addr> <len> [--out FILE]     hold the 8051, read RAM, ALWAYS release;
+ *                                                 with --out the bytes go to FILE as well
  *   kore2_load ramtest --yes-write-ram [addr]     hold, save 256 bytes, write a pattern,
  *                                                 read it back, restore, verify, release
  *   kore2_load load FILE.ihx --yes-load-ram       hold, clear RAM, write the image,
@@ -51,7 +52,7 @@ static int usage(const char *p)
 {
     fprintf(stderr,
             "usage: %s check FILE.ihx\n"
-            "       %s peek <addr> <len>\n"
+            "       %s peek <addr> <len> [--out FILE]\n"
             "       %s ramtest --yes-write-ram [addr]\n"
             "       %s load FILE.ihx --yes-load-ram\n"
             "       %s --version\n",
@@ -95,10 +96,13 @@ int main(int argc, char **argv)
 
     enum { PEEK, RAMTEST, LOAD } mode;
     unsigned addr = K2_RAMTEST_ADDR, len = 0;
-    if (!strcmp(argv[1], "peek") && argc == 4) {
+    const char *out = NULL;
+    if (!strcmp(argv[1], "peek") && (argc == 4 || (argc == 6 && !strcmp(argv[4], "--out")))) {
         mode = PEEK;
         addr = (unsigned)strtoul(argv[2], NULL, 0);
         len = (unsigned)strtoul(argv[3], NULL, 0);
+        if (argc == 6)
+            out = argv[5];
         if (!len || addr + len > K2_RAM_SIZE) {
             fprintf(stderr, "range must lie inside 0x0000..0x3FFF\n");
             return 1;
@@ -131,8 +135,18 @@ int main(int argc, char **argv)
     int rc;
     if (mode == PEEK) {
         k2_fx2_result r = k2_fx2_peek(f, addr, buf, len, &CB);
-        if (r == K2_FX2_OK)
-            hexdump(addr, buf, len);
+        if (r == K2_FX2_OK) {
+            /* with a file, the screen gets the first 64 bytes only (an 8 KB dump is 512 lines) */
+            hexdump(addr, buf, out && len > 64 ? 64 : len);
+            if (out) {
+                FILE *fp = fopen(out, "wb");
+                if (!fp || fwrite(buf, 1, len, fp) != len || fclose(fp)) {
+                    fprintf(stderr, "cannot write %s\n", out);
+                    r = K2_FX2_FAILED;
+                } else
+                    printf("%u bytes from 0x%04x written to %s\n", len, addr, out);
+            }
+        }
         rc = exit_code(r);
     } else if (mode == RAMTEST) {
         int ok;

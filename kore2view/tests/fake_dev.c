@@ -31,6 +31,10 @@
 #if MILESTONE >= 6
 #include "midi.h"
 #endif
+#ifdef EEDUMP
+#include "eedump.h" /* the clone is fw/eedump: the U101 dumper, no USB code */
+#define EE_IMAGE_ID "KORE2-FW-A EEDUMP U101 read"
+#endif
 
 /* ---- the two firmware copies ---- */
 
@@ -97,6 +101,23 @@ static void stock_pass(void)
     stock_inputs_tick();
 }
 
+static const fw_ops stock_fw = {"stock", 0x0008, stock_boot, stock_pass, stock_inputs_isr0, stock_inputs_isr1,
+                                stock_midi_isr};
+
+#ifdef EEDUMP
+/* the clone: eedump.c's main. The dump runs whole inside the boot, as on the
+ * unit it runs before anything else; the passes do nothing, as its idle loop. */
+static void clone_boot(void)
+{
+    memset(__start_fw_clone_bss, 0, (size_t)(__stop_fw_clone_bss - __start_fw_clone_bss));
+    CPUCS = CPUCS_24MHZ_CLKOUT;
+    eedump_run();
+}
+
+static void clone_pass(void) {}
+
+static const fw_ops clone_fw = {"eedump", 0, clone_boot, clone_pass, NULL, NULL, NULL};
+#else
 /* the clone: m<MILESTONE>.c's main, cut into its start and one pass */
 static void clone_boot(void)
 {
@@ -158,8 +179,6 @@ static void clone_pass(void)
     debug_state();
 }
 
-static const fw_ops stock_fw = {"stock", 0x0008, stock_boot, stock_pass, stock_inputs_isr0, stock_inputs_isr1,
-                                stock_midi_isr};
 static const fw_ops clone_fw = {"clone", FWA_BCD, clone_boot, clone_pass,
 #if MILESTONE >= 3
                                 inputs_isr0, inputs_isr1,
@@ -172,6 +191,7 @@ static const fw_ops clone_fw = {"clone", FWA_BCD, clone_boot, clone_pass,
                                 NULL
 #endif
 };
+#endif /* EEDUMP */
 
 /* ---- the model's state, all under mu ---- */
 
@@ -187,6 +207,7 @@ static int held;                 /* CPUCS bit 0, written through 0xA0 */
 static int need_boot;            /* the 8051 was released or powered: run the firmware's start */
 static const fw_ops *fw;         /* what runs; NULL: RAM holds no image this model knows */
 static int on_bus;               /* pull-up on, enumerable */
+static int left_bus;             /* the device was off the bus since the last boot began */
 static unsigned gen;             /* +1 each time the device comes on the bus */
 static unsigned enum_gen, enum_done; /* the enumeration under way, and the last one finished */
 static unsigned address = 4;
@@ -252,6 +273,7 @@ void delay_ms(uint16_t ms)
 {
     if (USBCS & USBCS_DISCON) {
         on_bus = 0;
+        left_bus = 1;
         pthread_cond_broadcast(&cv);
     }
     pthread_mutex_unlock(&mu);
@@ -268,8 +290,45 @@ void delay_ms(uint16_t ms)
 #define I2C_LED_HI_WR 0x4C
 #define I2C_ANALOG_WR 0x4E
 
+/* U101: a 24C64 at 0x51 (the address the FX2 boots a two-byte-address part
+ * from) holding a made-up C2 image: the header, two records, the CPUCS
+ * record, and a serial string that is no unit's. Reads only; nothing here
+ * can change it. */
+#define U101_ADDR7 0x51
+static uint8_t u101[0x2000];
+static unsigned u101_ptr;
+
+static void u101_fill(void)
+{
+    memset(u101, 0xFF, sizeof u101);
+    static const uint8_t head[8] = {0xC2, 0xcc, 0x17, 0x12, 0x47, 0x08, 0x00, 0x00};
+    memcpy(u101, head, 8);
+    unsigned off = 8;
+    static const unsigned lens[2] = {0x0C00, 0x0080}, addrs[2] = {0x0000, 0x1000};
+    for (int r = 0; r < 2; r++) {
+        u101[off++] = (uint8_t)(lens[r] >> 8);
+        u101[off++] = (uint8_t)lens[r];
+        u101[off++] = (uint8_t)(addrs[r] >> 8);
+        u101[off++] = (uint8_t)addrs[r];
+        for (unsigned i = 0; i < lens[r]; i++)
+            u101[off++] = (uint8_t)(0x21 * (r + 1) + i * 3);
+    }
+    static const uint8_t serial[] = {0x18, 0x03, 'S', 0, 'N', 0, '-', 0, 'f', 0, 'a', 0, 'k', 0, 'e', 0,
+                                     '0',  0,   '0', 0, '0', 0, '0', 0};
+    memcpy(u101 + 8 + 4 + 0x252, serial, sizeof serial); /* where v8's RAM dump has it */
+    static const uint8_t cpucs[5] = {0x80, 0x01, 0xE6, 0x00, 0x00};
+    memcpy(u101 + off, cpucs, 5);
+}
+
 uint8_t i2c_read(uint8_t addr8, volatile __xdata uint8_t *buf, uint8_t len)
 {
+    if (addr8 == (U101_ADDR7 << 1 | 1)) { /* a current-address read */
+        for (uint8_t i = 0; i < len; i++) {
+            buf[i] = u101[u101_ptr];
+            u101_ptr = (u101_ptr + 1) % sizeof u101;
+        }
+        return I2C_OK;
+    }
     const uint8_t *src = addr8 == I2C_IO_RD ? io : addr8 == I2C_ANALOG_RD ? analog : addr8 == I2C_ERP_RD ? erp : NULL;
     size_t have = addr8 == I2C_IO_RD ? sizeof io : addr8 == I2C_ANALOG_RD ? sizeof analog : sizeof erp;
     if (!src)
@@ -278,6 +337,20 @@ uint8_t i2c_read(uint8_t addr8, volatile __xdata uint8_t *buf, uint8_t len)
         buf[i] = i < have ? src[i] : 0xFF;
     return I2C_OK;
 }
+
+/* fw/eedump's random-address read (i2c.h, FWA_EEPROM) */
+uint8_t i2c_read_at(uint8_t addr7, uint8_t abytes, uint16_t addr, volatile __xdata uint8_t *buf, uint8_t len)
+{
+    if (addr7 != U101_ADDR7 || abytes != 2)
+        return I2C_NACK;
+    u101_ptr = addr % sizeof u101; /* a 24C64 ignores the address bits above 8 KB */
+    return i2c_read((uint8_t)(addr7 << 1 | 1), buf, len);
+}
+
+#ifdef EEDUMP
+/* The dumper polls I2CS's STOP bit between transfers; here the bus is idle. */
+uint8_t host_i2cs_get(void) { return 0; }
+#endif
 
 uint8_t i2c_write(uint8_t addr8, volatile __xdata uint8_t *buf, uint8_t len)
 {
@@ -374,6 +447,10 @@ static const fw_ops *image_in_ram(void)
                 "device stays silent", bcd, MILESTONE, clone_fw.bcd);
             return NULL;
         }
+#ifdef EEDUMP
+    if (memmem(fx2_xdata, 0x4000, EE_IMAGE_ID, strlen(EE_IMAGE_ID)))
+        return &clone_fw; /* the dumper has no descriptor: it is known by its id string */
+#endif
     say("RAM holds no KORE 2 device descriptor; the device stays silent");
     return NULL;
 }
@@ -484,9 +561,13 @@ static void *device_main(void *arg)
             need_boot = 0;
             reset_core();
             if (fw) {
+                /* A new enumeration only if the device left the bus: a clone
+                 * renumerates, stock after a replug was gone; an image with
+                 * no USB code (the dumper) keeps the enumeration it found. */
+                left_bus = !on_bus;
                 fw->boot();
                 on_bus = plugged && !(USBCS & USBCS_DISCON) && !held;
-                if (on_bus)
+                if (on_bus && left_bus)
                     gen++;
                 long t = now_ms();
                 next_io_beat = t + 1000;
@@ -522,6 +603,7 @@ void fdev_start(int cable)
     pthread_cond_init(&cv, &a);
     pthread_mutex_lock(&mu);
     midi_cable = cable;
+    u101_fill();
     power_on();
     pthread_mutex_unlock(&mu);
     pthread_create(&thread, NULL, device_main, NULL);

@@ -1,8 +1,10 @@
 # kore2view's firmware bench against a fake KORE 2
 
-`make -C kore2view -j8 bench` runs the bench's checks (`src/fw.c`) for `fw/build/m2.ihx` to `m6.ihx` with no device. The runs take about a minute in all, side by side, in real time. Each run prints its checklist and must end as expected. Every check must PASS, except in the two negative scenarios:
+`make -C kore2view -j8 bench` runs the bench's checks (`src/fw.c`) for `fw/build/m2.ihx` to `m6.ihx` and for `eedump.ihx` with no device. The runs take about a minute in all, side by side, in real time. Each run prints its checklist and must end as expected. Every check must PASS, except in the two negative scenarios:
 - `bench-m5-stop`: the person answers STOP, so the three questions must FAIL.
 - `bench-m6-nocable`: no MIDI cable, so M6's loop must be skipped.
+
+`bench-ee` runs the EE image (the U101 dump) against the fake's EEPROM: a 24C64 at `0x51` holding a made-up `C2` image with a serial that is no unit's. `fake_dev.c` runs `eedump_run()` as the image's boot and recognises the image by its id string, since it has no USB descriptor; the dump file it saves lands in `build/`.
 
 The output and the whole bench log, as SAVE LOG writes it, are in `kore2view/build/bench-*.out` and `*.log`. To run one: `make -C kore2view bench-m6`.
 
@@ -20,6 +22,7 @@ What runs:
   - **Panel PSoCs:** I2C blocks, with heartbeats as measured on stock and an edge for every change.
   - **LCD:** an ST7565-class controller, 132 columns, the visible 128 from column 4.
   - **MIDI:** the UART, with or without a cable from OUT to IN.
+  - **U101:** a 24C64 at `0x51`, read-only, for the EE image (`i2c_read` at its address and `i2c_read_at`).
   - **Timer 0:** runs from the clock.
   - **Firmware:** `fw/common` itself, compiled with gcc (`FX2_HOST_TEST`):
     - **The clone** is the milestone under test.

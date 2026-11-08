@@ -21,6 +21,16 @@
 #define M4_ID "KORE2-FW-A M4 outputs"
 #define M5_ID "KORE2-FW-A M5 lcd"
 #define M6_ID "KORE2-FW-A M6 midi"
+/* EE, fw/eedump/eedump.h: the image reads U101 into RAM; the bench peeks
+ * the buffer and the status block in one hold. */
+#define EE_ID "KORE2-FW-A EEDUMP U101 read" /* eedump.c's fw_id, whole */
+#define EE_STATUS 0x3E00
+#define EE_STATUS_LEN 0x38
+#define EE_BUF 0x1800
+#define EE_BUF_LEN 0x2000
+#define EE_PEEK_LEN (EE_STATUS + EE_STATUS_LEN - EE_BUF)
+#define EE_WAIT_MS 3000 /* the dump takes about a second at 100 kHz */
+enum { EE_ST_START, EE_ST_PROBE, EE_ST_DUMP, EE_ST_DONE, EE_ST_NOCHIP, EE_ST_FAILED };
 /* Debug block of the clones: M1's is 0x92 bytes (fw/m1/m1.c), fw/common/debug.h
  * (M2 on) adds EP1 up to 0xBA. Reading the longer one is harmless for M1. */
 #define DBG_LEN 0x134 /* fw/common/debug.h with FWA_MIDI (M6); the earlier blocks are shorter */
@@ -75,6 +85,7 @@ int fw_scan(const char *dir, fw_entry *out, int max)
                   : k2_image_has(&im, M4_ID) ? FW_TEST_M4
                   : k2_image_has(&im, M5_ID) ? FW_TEST_M5
                   : k2_image_has(&im, M6_ID) ? FW_TEST_M6
+                  : k2_image_has(&im, EE_ID) ? FW_TEST_EEDUMP
                                              : FW_TEST_NONE;
     }
     SDL_free(names);
@@ -91,6 +102,7 @@ const char *fw_test_name(fw_test t)
            : t == FW_TEST_M4 ? "M4 output check"
            : t == FW_TEST_M5 ? "M5 LCD check"
            : t == FW_TEST_M6 ? "M6 MIDI check"
+           : t == FW_TEST_EEDUMP ? "EE U101 EEPROM dump"
                              : "load + verify only";
 }
 
@@ -398,6 +410,219 @@ static void m0_checks(fw_worker *w, k2_fx2 *f, const k2_fx2_cb *cb)
              (unsigned long)spin1, (unsigned long)spin2, (unsigned long)(t2 - t1), rate, rate * 256 / 1e6);
     } else
         set_check(w, C_SPIN2, CK_FAIL, "%lu -> %lu", (unsigned long)spin1, (unsigned long)spin2);
+}
+
+/* ---- EE: the U101 dump (fw/eedump) ---- */
+
+enum { CE_RAMTEST, CE_LOAD, CE_DONE, CE_CHIP, CE_SUM, CE_HEADER, CE_AGAIN, CE_FILE, CE_REPLUG };
+
+static const char *ee_state_name(unsigned s)
+{
+    static const char *const n[] = {"starting", "probing", "dumping", "done", "no chip answered", "failed"};
+    return s < SDL_arraysize(n) ? n[s] : "?";
+}
+
+static void ee_log_status(fw_worker *w, const uint8_t *s)
+{
+    wlog(w, "EE status: %.4s v%u boots %u, state %u (%s), chip 0x%02x (ack map %02x, %u address bytes), done %u, "
+            "errors %u (last %u, most tries %u), wrap %u, sum %04x, I2CTL %02x, buffer 0x%04x+0x%04x",
+         (const char *)s, s[4], s[5], s[6], ee_state_name(s[6]), s[7], s[8], s[9], le16(s + 0x0A), le16(s + 0x0C),
+         s[0x0E], s[0x13], s[0x0F], le16(s + 0x10), s[0x12], le16(s + 0x34), le16(s + 0x36));
+}
+
+/* The FX2's boot formats (TRM): byte 0 is C0 (VID, PID, DID and a config
+ * byte follow; the core enumerates by itself) or C2 (the same header, then
+ * records of a 16-bit length, MSB first, with bit 15 marking the last one, a
+ * 16-bit address, MSB first, and the data; the last record writes 0 to
+ * CPUCS). Logs the header and the records and looks for the serial string,
+ * whose offset is logged but never its content. Returns 1 if the dump holds
+ * a KORE 2 boot image that walks cleanly. */
+static int ee_decode(fw_worker *w, const uint8_t *d, unsigned n, char *note, size_t cap)
+{
+    if (d[0] != 0xC0 && d[0] != 0xC2) {
+        snprintf(note, cap, "no C0/C2: %02x %02x %02x %02x", d[0], d[1], d[2], d[3]);
+        wlog(w, "EE: the dump does not start with an FX2 boot header (C0 or C2): %02x %02x %02x %02x %02x %02x %02x %02x",
+             d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]);
+        return 0;
+    }
+    unsigned vid = le16(d + 1), pid = le16(d + 3), did = le16(d + 5), cfg = d[7];
+    wlog(w, "EE header: %02X, VID %04x PID %04x bcdDevice %04x, config %02x (I2C %s%s)", d[0], vid, pid, did, cfg,
+         cfg & 0x01 ? "400 kHz" : "100 kHz", cfg & 0x40 ? ", DISCON set" : "");
+    int ids = vid == 0x17cc && pid == 0x4712;
+    if (!ids)
+        wlog(w, "EE: the header's VID/PID are not the KORE 2's 17cc:4712");
+    if (d[0] == 0xC0) {
+        snprintf(note, cap, "C0 %04x:%04x, no firmware", vid, pid);
+        return ids;
+    }
+    unsigned off = 8, recs = 0, bytes = 0, lo = 0xFFFF, hi = 0;
+    int ended = 0, cpucs = 0;
+    while (off + 4 <= n) {
+        unsigned len = (unsigned)(d[off] & 0x7f) << 8 | d[off + 1], addr = (unsigned)d[off + 2] << 8 | d[off + 3];
+        int last = d[off] & 0x80;
+        if (off + 4 + len > n) {
+            wlog(w, "EE: record %u at dump offset 0x%04x (%u B to 0x%04x) runs past the dump", recs + 1, off, len, addr);
+            break;
+        }
+        recs++;
+        if (recs <= 16)
+            wlog(w, "EE record %u: %u B to 0x%04x%s", recs, len, addr, last ? " (last)" : "");
+        if (last) {
+            ended = 1;
+            cpucs = len == 1 && addr == 0xE600 && d[off + 4] == 0x00;
+            off += 4 + len;
+            break;
+        }
+        bytes += len;
+        if (addr < lo)
+            lo = addr;
+        if (addr + len > hi)
+            hi = addr + len;
+        off += 4 + len;
+    }
+    unsigned ff = 0;
+    for (unsigned i = off; i < n; i++)
+        ff += d[i] == 0xFF;
+    wlog(w, "EE: %u records, %u firmware bytes in 0x%04x..0x%04x; the image ends at dump offset 0x%04x%s; %u of the %u bytes "
+            "after it are FF",
+         recs, bytes, lo, hi ? hi - 1 : 0, off, ended ? (cpucs ? ", last record CPUCS = 00" : ", last record is NOT CPUCS = 00")
+                                                  : " with no last record", ff, n - off);
+    /* the serial string, as v8 keeps it: a UTF-16 string descriptor "SN-..." */
+    for (unsigned i = 8; i + 6 <= off; i++)
+        if (d[i] == 'S' && d[i + 1] == 0 && d[i + 2] == 'N' && d[i + 3] == 0 && d[i + 4] == '-' && d[i + 5] == 0) {
+            unsigned len = i >= 2 && d[i - 1] == 3 ? d[i - 2] : 0;
+            wlog(w, "EE: the unit's serial string sits at dump offset 0x%04x (%u-byte descriptor); not shown", i - 2, len);
+            break;
+        }
+    snprintf(note, cap, "C2 %04x:%04x %u recs %u B", vid, pid, recs, bytes);
+    return ids && ended && cpucs;
+}
+
+/* Writes the 8 KB next to the app (or in the current directory). */
+static int ee_save(fw_worker *w, const uint8_t *buf, char *name, size_t cap)
+{
+    SDL_Time now;
+    SDL_DateTime dt;
+    SDL_strlcpy(name, "u101.bin", cap);
+    if (SDL_GetCurrentTime(&now) && SDL_TimeToDateTime(now, &dt, true))
+        snprintf(name, cap, "u101-%04d%02d%02d-%02d%02d%02d.bin", dt.year, dt.month, dt.day, dt.hour, dt.minute,
+                 dt.second);
+    const char *base = SDL_GetBasePath();
+    char path[700];
+    for (int where = 0; where < 2; where++) {
+        snprintf(path, sizeof path, "%s%s", where == 0 && base ? base : "", name);
+        FILE *fp = fopen(path, "wb");
+        if (!fp) {
+            wlog(w, "EE: cannot write %s: %s", path, strerror(errno));
+            continue;
+        }
+        int ok = fwrite(buf, 1, EE_BUF_LEN, fp) == EE_BUF_LEN && !fclose(fp);
+        if (ok) {
+            wlog(w, "EE: saved the dump to %s (%u bytes). It holds this unit's serial number: send it to the project "
+                    "owner only, not anywhere public.",
+                 path, EE_BUF_LEN);
+            return 0;
+        }
+        wlog(w, "EE: writing %s failed", path);
+    }
+    return -1;
+}
+
+static void ee_checks(fw_worker *w, k2_fx2 *f, const k2_fx2_cb *cb)
+{
+    static uint8_t p1[EE_PEEK_LEN], p2[EE_PEEK_LEN]; /* one job at a time */
+    const uint8_t *st = p1 + (EE_STATUS - EE_BUF), *st2 = p2 + (EE_STATUS - EE_BUF);
+    wlog(w, "EE: waiting %u ms for the dump, then one peek of 0x%04x..0x%04x (the buffer and the status block)",
+         EE_WAIT_MS, EE_BUF, EE_BUF + EE_PEEK_LEN - 1);
+    nap(w, EE_WAIT_MS);
+    for (int attempt = 1;; attempt++) {
+        if (quitting(w))
+            return;
+        set_check(w, CE_DONE, CK_RUN, NULL);
+        if (k2_fx2_peek(f, EE_BUF, p1, EE_PEEK_LEN, cb) != K2_FX2_OK) {
+            set_check(w, CE_DONE, CK_FAIL, "peek failed (see log)");
+            skip_from(w, CE_CHIP);
+            return;
+        }
+        store_peek(w, st);
+        if (memcmp(st, "K2EE", 4)) {
+            set_check(w, CE_DONE, CK_FAIL, "no K2EE magic: %02x %02x %02x %02x", st[0], st[1], st[2], st[3]);
+            wlog(w, "EE: no K2EE magic, so the image did not run (or did not reach main)");
+            skip_from(w, CE_CHIP);
+            return;
+        }
+        ee_log_status(w, st);
+        if (st[6] == EE_ST_DONE)
+            break;
+        if (st[6] == EE_ST_NOCHIP || st[6] == EE_ST_FAILED) {
+            set_check(w, CE_DONE, CK_FAIL, "%s: %u B, %u errors", ee_state_name(st[6]), le16(st + 0x0A),
+                      le16(st + 0x0C));
+            if (st[7])
+                set_check(w, CE_CHIP, CK_PASS, "0x%02x, %u-byte address, ack %02x", st[7], st[9], st[8]);
+            else
+                set_check(w, CE_CHIP, CK_FAIL, "no 0x50..0x57 answered");
+            skip_from(w, CE_SUM);
+            return;
+        }
+        if (attempt == 2) {
+            set_check(w, CE_DONE, CK_FAIL, "still %s after 2 peeks", ee_state_name(st[6]));
+            skip_from(w, CE_CHIP);
+            return;
+        }
+        wlog(w, "EE: still %s with %u bytes; the peek restarted the image, waiting %u ms more", ee_state_name(st[6]),
+             le16(st + 0x0A), EE_WAIT_MS + 2000);
+        nap(w, EE_WAIT_MS + 2000);
+    }
+    set_check(w, CE_DONE, CK_PASS, "boots %u, %u errors, tries %u", st[5], le16(st + 0x0C), st[0x13]);
+
+    static const char *const wrap[] = {"size unknown", "8 KB part", "larger part", "size read failed"};
+    set_check(w, CE_CHIP, CK_PASS, "0x%02x %u-byte addr, %s", st[7], st[9], wrap[st[0x0F] & 3]);
+    if (st[8] != (1u << (st[7] - 0x50)))
+        wlog(w, "EE: more than one 0x5x address acknowledged (map %02x); the dump came from 0x%02x", st[8], st[7]);
+    if (st[7] != 0x51)
+        wlog(w, "EE: the chip is not at 0x51, where the FX2 expects a two-byte-address boot EEPROM");
+
+    unsigned sum = 0;
+    for (unsigned i = 0; i < EE_BUF_LEN; i++)
+        sum += p1[i];
+    sum &= 0xFFFF;
+    set_check(w, CE_SUM, sum == le16(st + 0x10) ? CK_PASS : CK_FAIL, "host %04x, image %04x", sum, le16(st + 0x10));
+
+    char note[48];
+    int ok = ee_decode(w, p1, EE_BUF_LEN, note, sizeof note);
+    set_check(w, CE_HEADER, ok ? CK_PASS : CK_FAIL, "%s", note);
+
+    wlog(w, "EE: peek 1's release restarted the image; waiting %u ms, then peek 2 to compare", EE_WAIT_MS);
+    nap(w, EE_WAIT_MS);
+    if (quitting(w))
+        return;
+    set_check(w, CE_AGAIN, CK_RUN, NULL);
+    if (k2_fx2_peek(f, EE_BUF, p2, EE_PEEK_LEN, cb) != K2_FX2_OK) {
+        set_check(w, CE_AGAIN, CK_FAIL, "peek 2 failed (see log)");
+    } else {
+        ee_log_status(w, st2);
+        unsigned diff = 0;
+        for (unsigned i = 0; i < EE_BUF_LEN; i++)
+            if (p1[i] != p2[i]) {
+                if (!diff)
+                    wlog(w, "EE: the two dumps first differ at EEPROM offset 0x%04x (%02x vs %02x)", i, p1[i], p2[i]);
+                diff++;
+            }
+        if (st2[6] != EE_ST_DONE)
+            set_check(w, CE_AGAIN, CK_FAIL, "peek 2: %s", ee_state_name(st2[6]));
+        else if (diff)
+            set_check(w, CE_AGAIN, CK_FAIL, "%u bytes differ", diff);
+        else if (st2[7] != st[7] || le16(st2 + 0x10) != le16(st + 0x10))
+            set_check(w, CE_AGAIN, CK_FAIL, "chip/sum differ");
+        else
+            set_check(w, CE_AGAIN, CK_PASS, "8 KB identical, boots %u", st2[5]);
+    }
+
+    char name[64];
+    if (ee_save(w, p1, name, sizeof name) == 0)
+        set_check(w, CE_FILE, CK_PASS, "%s", name);
+    else
+        set_check(w, CE_FILE, CK_FAIL, "could not write the file");
 }
 
 /* ---- M1 and M2: the clone renumerates ---- */
@@ -1748,6 +1973,9 @@ static void load_and_check(fw_worker *w)
                                      "0c 0f 08 06 07 = stock",  "Peek: K2M6, LCD, MIDI",      "LEDs: panel = screen",
                                      "Display: splash",         "Display: host picture",      "Controls on the clone",
                                      "Replug: stock is back",   "MIDI loop: OUT -> IN"};
+    static const char *const ee[] = {"RAM write test (256 B)", "Load + 16 KB verify",  "Peek: K2EE done",
+                                     "EEPROM chip found",      "Dump checksum",        "Boot header (C2)",
+                                     "Peek 2 = peek 1",        "Saved to file",        "Replug: stock is back"};
     static const char *const plain[] = {"RAM write test (256 B)", "Load + 16 KB verify", "Replug: stock is back"};
     int ri = 0, li = 1, replug = 2; /* check indices of the RAM test, the load and the replug */
     int inputs = e->test == FW_TEST_M3 || e->test == FW_TEST_M4 || e->test == FW_TEST_M5 ||
@@ -1763,6 +1991,9 @@ static void load_and_check(fw_worker *w)
     if (e->test == FW_TEST_M0) {
         SET_CHECKS(w, title, m0);
         replug = C_REPLUG_M0;
+    } else if (e->test == FW_TEST_EEDUMP) {
+        SET_CHECKS(w, title, ee);
+        replug = CE_REPLUG;
     } else if (e->test == FW_TEST_M1) {
         SET_CHECKS(w, title, m1);
         ri = C1_RAMTEST;
@@ -1889,6 +2120,8 @@ static void load_and_check(fw_worker *w)
         SDL_UnlockMutex(w->lock);
         if (e->test == FW_TEST_M0)
             m0_checks(w, f, &cb);
+        else if (e->test == FW_TEST_EEDUMP)
+            ee_checks(w, f, &cb);
         else if (clone) {
             k2_fx2_close(f); /* the device is about to drop off the bus */
             f = NULL;
@@ -1958,6 +2191,8 @@ static void job_peek(fw_worker *w)
         SDL_UnlockMutex(w->lock);
         if (!memcmp(b, "K2M", 3) && b[3] >= '1' && b[3] <= '9')
             log_dbg_block(w, b);
+        else if (!memcmp(b, "K2EE", 4))
+            ee_log_status(w, b);
         else if (running == FW_TEST_M0 || !memcmp(b, "K2M0", 4))
             wlog(w, "M0 layout: magic %s, boots %u, counter %lu", memcmp(b, "K2M0", 4) ? "MISSING" : "K2M0", b[4],
                  (unsigned long)le32(b + 8));

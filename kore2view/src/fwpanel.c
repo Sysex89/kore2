@@ -310,6 +310,9 @@ void fwpanel_draw(SDL_Renderer *r, const fwpanel *p, const fw_status *s)
         else if (!memcmp(k, "K2M", 3) && k[3] >= '1' && k[3] <= '9') /* fw/m1/m1.c, fw/common/debug.h */
             textf(r, PX + 8, y + 34, C_LIT, "K2M%c boots %u cfg %u alt %u %s", k[3], k[4], k[6], k[7],
                   k[5] & 1 ? "HS" : "FS");
+        else if (!memcmp(k, "K2EE", 4)) /* fw/eedump/eedump.h */
+            textf(r, PX + 8, y + 34, C_LIT, "K2EE boots %u state %u chip %02x done %u", k[5], k[6], k[7],
+                  k[10] | k[11] << 8);
     } else
         draw_text(r, PX + 8, y + 12, C_DIM, "none yet");
 
