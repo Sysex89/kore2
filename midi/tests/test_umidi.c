@@ -1,13 +1,8 @@
 /*
  * Host tests for midi/common/umidi.c (the USB-MIDI event stream) and debug.c,
- * under gcc against a mock register file. A small model stands in for the
- * FX2's core on both data endpoints:
- *   EP2 OUT  the host's packets wait in a queue; one at a time sits in
- *            EP2FIFOBUF with EMPTY clear, and the next comes in when the
- *            firmware gives the buffer back (EP2_REARM).
- *   EP6 IN   two buffers; each commit takes one, FULL is set when both wait
- *            for the host, and the host takes them in order.
- * The loopback is B0's main loop body (midi/b0/b0.c), copied here.
+ * under gcc against a mock register file, with tests/model.h standing in for
+ * the FX2's core on both data endpoints. The loopback is B0's main loop body
+ * (midi/b0/b0.c), copied here.
  */
 #include "debug.h"
 #include "desc.h"
@@ -31,89 +26,7 @@ static int fails, checks;
         }                                                                                                              \
     } while (0)
 
-void host_ep0_arm(uint8_t n) { (void)n; }
-void delay_ms(uint16_t ms) { (void)ms; }
-
-/* ---- EP2 OUT: the host's packets ---- */
-#define QMAX 64
-static uint8_t q[QMAX][512];
-static int qlen[QMAX], qhead, qtail, rearms;
-
-static void ep2_load(void)
-{
-    if (qhead == qtail) {
-        EP2CS |= EPCS_EMPTY;
-        return;
-    }
-    memcpy(EP2FIFOBUF, q[qhead % QMAX], (size_t)qlen[qhead % QMAX]);
-    EP2BCH = (uint8_t)(qlen[qhead % QMAX] >> 8);
-    EP2BCL = (uint8_t)qlen[qhead % QMAX];
-    qhead++;
-    EP2CS &= ~EPCS_EMPTY;
-}
-
-void host_ep2_rearm(void)
-{
-    rearms++;
-    ep2_load();
-}
-
-static void host_send(const uint8_t *p, int n)
-{
-    memcpy(q[qtail % QMAX], p, (size_t)n);
-    qlen[qtail % QMAX] = n;
-    qtail++;
-    if (EP2CS & EPCS_EMPTY)
-        ep2_load();
-}
-
-/* ---- EP6 IN: two buffers, then FULL ---- */
-static uint8_t inbuf[2][64];
-static int inlen[2], in_waiting, in_taken_bytes;
-static uint8_t taken[8192];
-
-void host_ep6_commit(uint8_t n)
-{
-    CHECK(in_waiting < 2, "commit with both EP6 buffers full");
-    CHECK(n > 0 && n <= 64 && n % 4 == 0, "EP6 packet of %u bytes", n);
-    memcpy(inbuf[in_waiting], EP6FIFOBUF, n);
-    inlen[in_waiting] = n;
-    in_waiting++;
-    if (in_waiting == 2)
-        EP6CS |= EPCS_FULL;
-}
-
-/* The host reads one IN packet, if there is one. Returns its length. */
-static int host_take(void)
-{
-    if (!in_waiting)
-        return 0;
-    int n = inlen[0];
-    memcpy(taken + in_taken_bytes, inbuf[0], (size_t)n);
-    in_taken_bytes += n;
-    memmove(inbuf[0], inbuf[1], 64);
-    inlen[0] = inlen[1];
-    in_waiting--;
-    EP6CS &= ~EPCS_FULL;
-    return n;
-}
-
-static void reset_model(void)
-{
-    qhead = qtail = rearms = 0;
-    in_waiting = in_taken_bytes = 0;
-    EP2CS = EPCS_EMPTY;
-    EP6CS = 0;
-}
-
-static void setup(uint8_t type, uint8_t req, uint16_t value, uint16_t index)
-{
-    uint8_t s[8] = {type, req, (uint8_t)value, (uint8_t)(value >> 8), (uint8_t)index, (uint8_t)(index >> 8), 0, 0};
-    memcpy(SETUPDAT, s, 8);
-    USBIRQ |= USBIRQ_SUDAV;
-    if (usb_poll())
-        debug_setup();
-}
+#include "model.h"
 
 /* B0's main loop body. */
 static void pass(void)
@@ -183,6 +96,27 @@ static void test_padding_and_empty(void)
     CHECK(!umidi_get() && rearms == 1, "zero-length packet: given back %d times", rearms);
     host_send(p, 3); /* shorter than one event */
     CHECK(!umidi_get() && rearms == 2, "3-byte packet: given back");
+}
+
+static void test_peek(void)
+{
+    uint8_t p[12] = {0};
+    ev(p, 40);
+    ev(p + 8, 41); /* p[4..7]: padding */
+    rearms = 0;
+    uint16_t before = umidi_out_events;
+    host_send(p, 12);
+    CHECK(umidi_peek() && umidi_rx[2] == 40, "peek: first event");
+    CHECK(umidi_peek() && umidi_rx[2] == 40 && umidi_out_events == before, "peek again: the same event, not taken");
+    umidi_next();
+    CHECK(umidi_out_events == before + 1 && rearms == 0, "next: taken, buffer kept");
+    CHECK(umidi_peek() && umidi_rx[2] == 41, "peek after next: padding skipped, second event");
+    CHECK(rearms == 0, "buffer given back before its last event was taken");
+    umidi_next();
+    CHECK(rearms == 1 && umidi_out_events == before + 2, "next on the last event: buffer given back");
+    umidi_next(); /* nothing peeked: no effect */
+    CHECK(rearms == 1 && umidi_out_events == before + 2, "next with nothing peeked changed something");
+    CHECK(!umidi_peek(), "peek on an empty endpoint");
 }
 
 static void test_loopback_512(void)
@@ -300,6 +234,7 @@ int main(void)
     test_configure();
     test_small_packet();
     test_padding_and_empty();
+    test_peek();
     test_loopback_512();
     test_backpressure();
     test_flush_partial();

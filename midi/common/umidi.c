@@ -5,6 +5,7 @@
 
 uint8_t umidi_rx[4];
 uint16_t umidi_out_packets, umidi_out_events, umidi_in_packets, umidi_in_events, umidi_skipped;
+uint8_t umidi_no_port;
 
 static uint16_t out_len; /* bytes in the EP2 packet being read; 0 = none taken */
 static uint16_t out_pos; /* the next event's offset in it */
@@ -27,7 +28,18 @@ static void fresh(void)
     }
 }
 
-uint8_t umidi_get(void)
+/* Moves past the event at out_pos; the buffer goes back to the host after its
+ * last whole event. */
+static void advance(void)
+{
+    out_pos += 4;
+    if (out_pos + 4 > out_len) {
+        out_len = 0;
+        EP2_REARM();
+    }
+}
+
+uint8_t umidi_peek(void)
 {
     volatile __xdata uint8_t *p;
     fresh();
@@ -51,18 +63,27 @@ uint8_t umidi_get(void)
         umidi_rx[1] = p[1];
         umidi_rx[2] = p[2];
         umidi_rx[3] = p[3];
-        out_pos += 4;
-        if (out_pos + 4 > out_len) { /* that was the last whole event: the buffer goes back */
-            out_len = 0;
-            EP2_REARM();
-        }
-        if ((umidi_rx[0] & 0x0F) < 2) { /* CIN 0 and 1 are reserved; hosts may pad with zeros */
-            umidi_skipped++;
-            continue;
-        }
-        umidi_out_events++;
-        return 1;
+        if ((umidi_rx[0] & 0x0F) >= 2)
+            return 1;
+        umidi_skipped++; /* CIN 0 and 1 are reserved; hosts may pad with zeros */
+        advance();
     }
+}
+
+void umidi_next(void)
+{
+    if (!out_len)
+        return;
+    umidi_out_events++;
+    advance();
+}
+
+uint8_t umidi_get(void)
+{
+    if (!umidi_peek())
+        return 0;
+    umidi_next();
+    return 1;
 }
 
 uint8_t umidi_can_put(void)

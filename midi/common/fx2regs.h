@@ -207,8 +207,10 @@ extern uint8_t fx2_sfr[256];
 #define TCON_CLR(bit) (TCON &= (uint8_t)~TCON_##bit)
 #define SCON0_GET(bit) (SCON0 & SCON0_##bit)
 #define SCON0_CLR(bit) (SCON0 &= (uint8_t)~SCON0_##bit)
+#define SCON0_SET(bit) (SCON0 |= SCON0_##bit)
 #define ES0_SET() (IE |= IE_ES0)
 #define PS0_SET() (IP |= IP_PS0)
+#define EA_SET() (IE |= IE_EA)
 #define __interrupt(n)
 #else
 /* The FX2 has no Port 2: SFR 0xA0 is IOC, and MOVX @R0/@R1 take their upper
@@ -255,12 +257,16 @@ __sbit __at(0x8D) TF0;
  * hardware sets RI and TI). */
 __sbit __at(0x98) RI;
 __sbit __at(0x99) TI;
+__sbit __at(0x9A) RB8;
 __sbit __at(0xAC) ES0;
+__sbit __at(0xAF) EA;
 __sbit __at(0xBC) PS0;
 #define SCON0_GET(bit) (bit)
 #define SCON0_CLR(bit) ((bit) = 0)
+#define SCON0_SET(bit) ((bit) = 1)
 #define ES0_SET() (ES0 = 1)
 #define PS0_SET() (PS0 = 1)
+#define EA_SET() (EA = 1)
 #endif
 #define TCON_IT0 0x01  /* INT0 on the falling edge */
 #define TCON_IE0 0x02  /* INT0 seen (hardware clears it when the ISR is entered) */
@@ -275,7 +281,8 @@ __sbit __at(0xBC) PS0;
 #define IE_EA 0x80
 #define IP_PS0 0x10 /* UART0 at high priority */
 #define SCON0_RI 0x01 /* a byte received (set by the hardware) */
-#define SCON0_TI 0x02 /* a byte sent (set by the hardware) */
+#define SCON0_TI 0x02 /* a byte sent (set by the hardware; setting it by hand raises the interrupt too) */
+#define SCON0_RB8 0x04 /* mode 1: the stop bit of the last byte received (0 = framing error) */
 #define SCON0_MODE1_REN 0x50 /* mode 1 (8 data bits, one start and one stop bit), receiver on */
 #define T2CON_BAUD 0x34 /* RCLK and TCLK: timer 2 makes both baud rates; TR2: it runs */
 #define CKCON_T1M_T2M 0x30 /* timers 1 and 2 at CLKOUT / 4; T0M stays 0 (timer 0 at CLKOUT / 12) */

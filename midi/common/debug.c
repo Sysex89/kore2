@@ -4,15 +4,13 @@
 #include "usb.h"
 
 #ifdef FX2_HOST_TEST
-#define dbg (*(volatile struct fwb_debug *)FX2_XBUF(DEBUG_ADDR))
 _Static_assert(sizeof(struct fwb_debug) == DEBUG_LEN, "the debug block's layout is fixed (debug.h)");
-#else
-static __xdata __at(DEBUG_ADDR) volatile struct fwb_debug dbg;
 #endif
+#define dbg DBG
 
 void debug_boot(char milestone)
 {
-    uint8_t i, j;
+    uint8_t i;
     if (dbg.magic[0] == 'K' && dbg.magic[1] == '2' && dbg.magic[2] == 'B' && dbg.magic[3] == milestone)
         dbg.boots++;
     else {
@@ -23,22 +21,8 @@ void debug_boot(char milestone)
         dbg.boots = 1;
     }
     dbg.version = DEBUG_VERSION;
-    dbg.flags = 0;
-    dbg.resets = 0;
-    dbg.setups = 0;
-    dbg.stalls = 0;
-    dbg.ep_resets = 0;
-    dbg.ring = 0;
-    dbg.out_packets = 0;
-    dbg.out_events = 0;
-    dbg.in_packets = 0;
-    dbg.in_events = 0;
-    dbg.skipped = 0;
-    for (i = 0; i < 8; i++) {
-        dbg.stalled[i] = 0;
-        for (j = 0; j < 8; j++)
-            dbg.trace[i][j] = 0;
-    }
+    for (i = 6; i < DEBUG_LEN; i++) /* everything after boots */
+        FX2_XBUF(DEBUG_ADDR)[i] = 0;
 }
 
 void debug_setup(void)
@@ -65,4 +49,5 @@ void debug_state(void)
     dbg.in_packets = umidi_in_packets;
     dbg.in_events = umidi_in_events;
     dbg.skipped = umidi_skipped;
+    dbg.no_port = umidi_no_port;
 }

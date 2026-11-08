@@ -27,40 +27,54 @@ CC ?= cc
 CFLAGS ?= -Wall -Wextra -O1 -g
 
 COMMON_B0 = common/usb.c common/desc.c common/delay.c common/umidi.c common/debug.c
+COMMON_B1 = $(COMMON_B0) common/din.c
 COMMON_H = $(wildcard common/*.h)
+MILESTONES = b0 b1
 
-all: build/b0.ihx
+all: $(patsubst %,build/%.ihx,$(MILESTONES))
 
-build build/b0:
+build:
 	mkdir -p $@
 
-# Each milestone reports bcdDevice 0xB000 + its number (common/desc.h).
-B0_FLAGS = $(SDFLAGS) -DFWB_BCD=0xB000
-B0_REL = build/b0/b0.rel $(patsubst common/%.c,build/b0/%.rel,$(COMMON_B0))
-build/b0/%.rel: b0/%.c $(COMMON_H) | build/b0
-	$(SDCC) $(B0_FLAGS) -Icommon -c -o $@ $<
-build/b0/%.rel: common/%.c $(COMMON_H) | build/b0
-	$(SDCC) $(B0_FLAGS) -Icommon -c -o $@ $<
-build/b0.ihx: $(B0_REL)
-	$(SDCC) $(B0_FLAGS) -o build/b0/b0.ihx $(B0_REL)
-	$(call no_p2_segments,build/b0/b0.map)
-	cp build/b0/b0.ihx $@
+# One image per milestone: build/<m>.ihx from <m>/<m>.c and COMMON_<M>, with
+# bcdDevice 0xB000 + its number (common/desc.h).
+define image
+$(1)_FLAGS = $$(SDFLAGS) -DFWB_BCD=0xB00$(2)
+$(1)_REL = build/$(1)/$(1).rel $$(patsubst common/%.c,build/$(1)/%.rel,$$(COMMON_$(3)))
+build/$(1):
+	mkdir -p $$@
+build/$(1)/%.rel: $(1)/%.c $$(COMMON_H) | build/$(1)
+	$$(SDCC) $$($(1)_FLAGS) -Icommon -c -o $$@ $$<
+build/$(1)/%.rel: common/%.c $$(COMMON_H) | build/$(1)
+	$$(SDCC) $$($(1)_FLAGS) -Icommon -c -o $$@ $$<
+build/$(1).ihx: $$($(1)_REL)
+	$$(SDCC) $$($(1)_FLAGS) -o build/$(1)/$(1).ihx $$($(1)_REL)
+	$$(call no_p2_segments,build/$(1)/$(1).map)
+	cp build/$(1)/$(1).ihx $$@
+endef
+$(eval $(call image,b0,0,B0))
+$(eval $(call image,b1,1,B1))
 
 # Host tests: the C under gcc against a mock register file (FX2_HOST_TEST).
 build/test_usb: tests/test_usb.c common/usb.c common/desc.c $(COMMON_H) | build
 	$(CC) $(CFLAGS) -DFX2_HOST_TEST -Icommon -o $@ tests/test_usb.c common/usb.c common/desc.c
-build/test_umidi: tests/test_umidi.c common/umidi.c common/usb.c common/desc.c common/debug.c $(COMMON_H) | build
+build/test_umidi: tests/test_umidi.c tests/model.h common/umidi.c common/usb.c common/desc.c common/debug.c $(COMMON_H) | build
 	$(CC) $(CFLAGS) -DFX2_HOST_TEST -Icommon -o $@ tests/test_umidi.c common/umidi.c common/usb.c common/desc.c common/debug.c
+TEST_DIN_C = tests/test_din.c b1/b1.c common/din.c common/umidi.c common/usb.c common/desc.c common/debug.c
+build/test_din: $(TEST_DIN_C) tests/model.h $(COMMON_H) | build
+	$(CC) $(CFLAGS) -DFX2_HOST_TEST -Icommon -o $@ $(TEST_DIN_C)
 
-test: build/test_usb build/test_umidi
+test: build/test_usb build/test_umidi build/test_din
 	./build/test_usb
 	./build/test_umidi
+	./build/test_din
 
 # The real image in SDCC's 8051 simulator (needs s51 from the sdcc package).
-sim: build/b0.ihx
+sim: build/b0.ihx build/b1.ihx
 	python3 -I tests/sim_b0.py build/b0.ihx build/b0/b0.rst
+	python3 -I tests/sim_b1.py build/b1.ihx build/b1/b1.rst
 
 clean:
-	rm -f build/*.ihx build/test_* build/b0/*
+	rm -f build/*.ihx build/test_* build/b0/* build/b1/*
 
 .PHONY: all test sim clean

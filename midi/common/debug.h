@@ -1,7 +1,7 @@
 /*
  * fw-B's debug block: a fixed layout at 0x3E00, above the linker's XDATA, so
  * SDCC's startup does not clear it and `boots` counts restarts. Read it with
- * an 0xA0 peek (tools/kore2_load peek 0x3e00 0x60), which holds the 8051 and
+ * an 0xA0 peek (tools/kore2_load peek 0x3e00 0x80), which holds the 8051 and
  * releases it, so the image restarts and renumerates.
  *
  *   0x00  magic      "K2B" + the milestone digit
@@ -18,16 +18,31 @@
  *   0x16  skipped    u16, events with a reserved CIN (0, 1) dropped
  *   0x18  stalled    the last stalled SETUP packet
  *   0x20  trace      the last 8 SETUP packets, oldest at `ring`
+ * From layout 2 (B1) on, the DIN port (din.c writes it; zero in B0):
+ *   0x60  din_rx_bytes   u16, bytes received on DIN IN
+ *   0x62  din_rx_events  u16, events made from them, sent to the host on cable 1
+ *   0x64  din_tx_bytes   u16, bytes sent on DIN OUT
+ *   0x66  din_tx_events  u16, the host's cable 1 events taken for DIN OUT
+ *   0x68  din_tx_waits   u16, times an event waited for room in the send ring
+ *   0x6A  din_rx_dropped receive ring full, byte lost (stops at 255)
+ *   0x6B  din_rx_stray   data bytes with no status before them, dropped (255)
+ *   0x6C  din_rx_cut     SysExes ended by a status byte instead of F7 (255)
+ *   0x6D  din_framing    bytes received with a stop bit of 0 (255)
+ *   0x6E  din_rx_peak    most bytes ever waiting in the receive ring
+ *   0x6F  no_port        the host's events for a cable with no port (255)
+ *   0x70  din_rx_last    the last 8 bytes received; slot din_rx_bytes & 7 is next
+ *   0x78  din_tx_last    the last 8 bytes sent; slot din_tx_bytes & 7 is next
  * All u16 little-endian.
  */
 #ifndef FWB_DEBUG_H
 #define FWB_DEBUG_H
 
 #include <stdint.h>
+#include "fx2regs.h"
 
 #define DEBUG_ADDR 0x3E00
-#define DEBUG_LEN 0x60
-#define DEBUG_VERSION 1
+#define DEBUG_LEN 0x80
+#define DEBUG_VERSION 2
 
 struct fwb_debug {
     char magic[4];
@@ -37,11 +52,17 @@ struct fwb_debug {
     uint16_t out_packets, out_events, in_packets, in_events, skipped;
     uint8_t stalled[8];
     uint8_t trace[8][8];
+    uint16_t din_rx_bytes, din_rx_events, din_tx_bytes, din_tx_events, din_tx_waits;
+    uint8_t din_rx_dropped, din_rx_stray, din_rx_cut, din_framing, din_rx_peak, no_port;
+    uint8_t din_rx_last[8], din_tx_last[8];
 }
 #ifdef FX2_HOST_TEST
 __attribute__((packed))
 #endif
 ;
+
+/* The block itself, for debug.c and din.c. */
+#define DBG (*(volatile __xdata struct fwb_debug *)FX2_XBUF(DEBUG_ADDR))
 
 /* At the top of main: magic, boots, everything else zeroed. */
 void debug_boot(char milestone);

@@ -7,7 +7,7 @@ This tree is separate from `fw/` (fw-A, the stock-compatible clone). It started 
 ## Build and test
 
 ```
-make -C midi          # build/b0.ihx (needs sdcc)
+make -C midi          # build/b0.ihx, build/b1.ihx (needs sdcc)
 make -C midi test     # host tests under gcc
 make -C midi sim      # the real image in ucsim (s51, from the sdcc package)
 ```
@@ -26,7 +26,41 @@ B0 enumerates as USB-MIDI and sends every event back on the port it came in on. 
    amidi -p hw:N,0,1 -S "F0 7D 01 02 03 04 05 F7" -d -t 1
    ```
    Each prints back what it sent.
-6. Optional, the debug block: `sudo tools/kore2_load peek 0x3e00 0x60` (it restarts the image, which re-enumerates). Layout: `common/debug.h`.
+6. Optional, the debug block: `sudo tools/kore2_load peek 0x3e00 0x80` (it restarts the image, which re-enumerates). Layout: `common/debug.h`.
 7. Unplug and replug: stock is back.
 
 Send back: the output of steps 3 to 6, and the kernel log from the load to the replug.
+
+## Running B1 on the unit
+
+B1 makes port 2 the 5-pin jacks: what the host sends to port 2 goes out of MIDI OUT, and what comes in on MIDI IN goes to the host on port 2. Port 1 still echoes, as in B0. It does not touch the panel. You need the cable from MIDI OUT to MIDI IN, as for fw-A's M6.
+
+1. Plug the cable from MIDI OUT to MIDI IN. Plug the KORE 2 in, so stock is running (`lsusb -d 17cc:4712`).
+2. Load: `sudo tools/kore2_load load midi/build/b1.ihx --yes-load-ram`.
+3. After about 2 s: `lsusb -d 1209:0001 -v | grep -E 'bcdDevice|iProduct'` shows bcdDevice `b0.01`; `amidi -l` lists the two ports as for B0 (`hw:N,0,0` Controls, `hw:N,0,1` MIDI DIN).
+4. Through the cable, on port 2:
+   ```
+   amidi -p hw:N,0,1 -S "90 3C 7F" -d -t 1
+   amidi -p hw:N,0,1 -S "F0 7D 01 02 03 04 05 F7" -d -t 1
+   ```
+   Each prints back what it sent: this time it went out of MIDI OUT and came back in on MIDI IN.
+5. A long SysEx through the cable (2,002 bytes, about 0.7 s on the wire):
+   ```
+   python3 -c 'import sys; sys.stdout.buffer.write(bytes([0xF0, 0x7D]) + bytes(i & 0x7F for i in range(2000)) + bytes([0xF7]))' > /tmp/long.syx
+   amidi -p hw:N,0,1 -s /tmp/long.syx -r /tmp/back.syx -t 2
+   cmp /tmp/long.syx /tmp/back.syx && echo same
+   ```
+6. Port 1 still echoes: `amidi -p hw:N,0,0 -S "90 3C 7F" -d -t 1`.
+7. Unplug the cable from MIDI IN and repeat the note of step 4: nothing comes back.
+8. The debug block: `sudo tools/kore2_load peek 0x3e00 0x80` (it restarts the image). From byte 0x60 on: bytes in and out on the jacks, events each way, how often the host waited, then dropped, stray, cut and framing-error counts (all four should be 0), the receive ring's peak, and the last 8 bytes each way. Layout: `common/debug.h`.
+9. Unplug and replug: stock is back.
+
+Send back: the output of steps 3 to 8, and the kernel log from the load to the replug (`sudo journalctl -k | tail -60`).
+
+## Tested images
+
+An image that ran on the unit, as it was built then. A later change to `common/` rebuilds it; the source of a tested image is in git.
+
+| Image | Commit | md5 | On the unit |
+|---|---|---|---|
+| B0 | `0f7696f` | `d557ad41175d8dcaeb349cdcbd03d451` | 2026-11-07, passed (MILESTONES.md B0) |

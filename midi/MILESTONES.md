@@ -13,13 +13,17 @@ fw-B turns the KORE 2 into a USB-MIDI 1.0 class device, so macOS, Linux and Wind
 
 fw-A is finished as a clone of stock, and now serves as the parity baseline and as the known-good image when something goes wrong. fw-B shares none of its protocol: no caiaq EP1 commands, other descriptors, two interfaces, other endpoints. So `midi/` has its own Makefile, tests and milestones, and starts from one-time copies of the drivers fw-A proved on the unit. Each copy names its source commit at the top. From then on the copies are free to diverge, and nothing in `midi/` can change one of fw-A's tested images (fw/README.md, "Tested images").
 
-Copied so far (B0, from `adf55b4`): `fx2regs.h` (extended with EP2 and EP6), `delay.c`, and `usb.c`'s EP0 core (adapted: two interfaces, EP2/EP6). Later milestones copy the I2C, input, output, LCD, MIDI UART and drawing code when they need it.
+Copied so far:
+- B0, from `adf55b4`: `fx2regs.h` (extended with EP2 and EP6), `delay.c`, and `usb.c`'s EP0 core (adapted: two interfaces, EP2/EP6).
+- B1, from `adf55b4`: `fw/common/midi.c`'s UART setup and the receive half of its ISR, in `common/din.c`.
+
+Later milestones copy the I2C, input, output, LCD and drawing code when they need it.
 
 ## What stays as in fw-A
 
 - **RAM only.** An image is loaded through stock's `0xA0` (`tools/kore2_load`), and a power cycle brings stock back. Nothing writes U101 (A6, A7). So "class compliant" means no driver is needed, but a loader still is, at every power-up. On Linux a udev rule can run `kore2_load` when stock appears; for macOS and Windows a small loader is a later milestone.
 - **No initialised `__xdata`/`__pdata`** (FIRMWARE_NOTES 10.19); the Makefile rejects such a link.
-- **A debug block at `0x3E00`** with a fixed layout (`common/debug.h`), read with `kore2_load peek 0x3e00 0x60`. libkore2's `k2_fx2_open` finds the device as `1209:0001` too, but only with fw-B's bcdDevice `0xB0nn`. The peek holds and releases the 8051, so the image restarts.
+- **A debug block at `0x3E00`** with a fixed layout (`common/debug.h`), read with `kore2_load peek 0x3e00 0x80` (0x60 bytes in layout 1, B0 as the tester ran it). libkore2's `k2_fx2_open` finds the device as `1209:0001` too, but only with fw-B's bcdDevice `0xB0nn`. The peek holds and releases the 8051, so the image restarts.
 
 ## USB design
 
@@ -36,7 +40,9 @@ Copied so far (B0, from `adf55b4`): `fx2regs.h` (extended with EP2 and EP6), `de
 
 | Image | Code | XDATA |
 |---|---|---|
-| B0 | 3,036 B | 0 (debug block only) |
+| B0, as tested (`0f7696f`) | 3,036 B | 0 (debug block only) |
+| B0, rebuilt with B1's common code | 2,957 B | 0 |
+| B1 | 4,413 B | 431 B (the DIN rings) |
 
 ## Milestones
 
@@ -56,9 +62,37 @@ Copied so far (B0, from `adf55b4`): `fx2regs.h` (extended with EP2 and EP6), `de
   - The debug block: `K2B0`, version 1, 1 boot; flags `03` (high speed, configured); 2 bus resets (Linux resets twice while enumerating); 14 SETUPs, 0 stalls; 2 endpoint resets (start and SET_CONFIGURATION; no SET_INTERFACE came); 2 OUT and 2 IN packets, 4 events each way (the note is 1 event, the SysEx 3: CIN 4, 4, 6); 0 skipped. The trace ends with SET_CONFIGURATION 1 and then the string reads for the jack names (strings 1 to 4).
   - A replug brought stock back (`17cc:4712`, `0.08`).
 
-### B1: the DIN port (planned)
+### B1: the DIN port (built and tested offline 2026-11-08)
 
-Copy M6's UART code (`fw/common/midi.c`). DIN IN: a byte parser that turns the stream into USB-MIDI events (running status, SysEx in 3-byte chunks, real-time bytes interleaved). Host to DIN OUT: a buffer, emptied at 31,250 baud; when it is full, EP2 is not given back, so the host waits. Controls' events still echo, as in B0. Test: the tester's cable from MIDI OUT to MIDI IN, through `amidi` on port 2.
+- **Scope.** Port 2, "MIDI DIN" (cable 1), becomes the 5-pin jacks; port 1, "Controls", still echoes as in B0. Still no I2C, no PSoC, no LCD: B1 writes USB registers and the UART's SFRs, the same ones fw-A's M6 wrote on the unit.
+- **Code.** `common/din.c` and `din.h`, `b1/b1.c`; `umidi_get` split into `umidi_peek` and `umidi_next`.
+  - The UART is fw-A's: UART0 in mode 1 at 31,250 baud on timer 2, interrupt at high priority, stock's register values. The ISR is the only interrupt fw-B enables.
+  - DIN IN: the ISR puts each byte in a 256-byte ring. The main loop runs up to 32 bytes per pass through a parser and queues the events on cable 1. The parser handles running status, SysEx in 3-byte chunks (CIN 4, then 5/6/7), real-time bytes anywhere (sent at once, even from inside a message), and system common (F1/F3 CIN 2, F2 CIN 3, F6 CIN 5). When EP6 is full the bytes wait in the ring; a full ring drops the newest byte and counts it.
+  - DIN OUT: each cable 1 event's bytes (by CIN, table 4-1) go into a 128-byte send ring, which the ISR empties one byte per TI. The main loop starts a byte by setting TI itself, so only the ISR writes SBUF0. An event is taken from EP2 only when all its bytes fit, so the host waits (EP2 not given back) instead of losing data. Messages go out as the host wrote them, with no running status added.
+  - What can differ between the wire and the host: running status on the wire comes to the host as whole messages; a real-time byte inside a message arrives before it; data bytes with no status are dropped (counted); a SysEx cut short by a status byte ends without its F7 (counted).
+  - Events for a cable with no port are dropped and counted.
+  - The debug block grows to 0x80 bytes, layout 2, with the DIN counters, a framing-error count (RB8, the stop bit), the receive ring's peak, and the last 8 bytes each way (`common/debug.h`).
+- **B0's image changes.** It shares `umidi.c` and `debug.c`, so the peek/next split and the 0x80 layout rebuild it: md5 `5435cc89…` instead of the tested `d557ad41…` (`README.md`, "Tested images"). It behaves the same; its debug block now reads layout 2 with the DIN half zero.
+- **Offline tests [done].**
+  - `make -C midi test`: `tests/test_din.c` (5,047 checks) links `b1/b1.c` itself, so it runs the real main loop. It plays the UART, including a cable from MIDI OUT to MIDI IN. It covers:
+    - the UART setup;
+    - 26 parser cases;
+    - a round trip of about 9,000 random messages (59 KB) through the parser and back to bytes;
+    - the send ring's exact capacity;
+    - a note on Controls with a SysEx and a note on DIN, through the cable;
+    - a 1,002-byte SysEx in three packets through the cable, with EP2 held while the ring is full;
+    - DIN IN while the host does not read, and a full receive ring;
+    - bytes before configuration thrown away, framing errors, cables with no port, the debug block.
+  - It fails on a ring one byte too large, on running status lost, and on `F8` taken as a status byte (each tried). `test_umidi.c` gains the peek/next contract (215 checks).
+  - `make -C midi sim`: `tests/sim_b1.py` runs the real image in ucsim, with the UART wired to a FIFO and a file. It checks:
+    - the vector and the UART registers;
+    - the Controls echo;
+    - DIN IN of notes with running status, `F8` and B0's SysEx, as cable 1 events;
+    - DIN OUT of a note, `F8`, a 512-byte packet of SysEx (384 bytes) and a note behind it. The packet was held until 258 of its bytes had left, and all 391 bytes came out in order;
+    - the debug block.
+  - ucsim does not latch the stop bit in RB8, so there every byte counts as a framing error; on the unit SCON0 read `54` after M6's loop (notes 10.22). The core's model moved to `tests/usbsim.py`, shared with `sim_b0.py`.
+- **On the unit (the tester; README.md has the commands).** With the cable from MIDI OUT to MIDI IN (as for M6): load from stock; `amidi -l` lists the two ports; a note and a SysEx sent to port 2 come back on port 2, through the cable; port 1 still echoes; the peek shows the DIN counters. A long SysEx (`amidi -s` of a file, a few KB) comes back whole. Without the cable, port 2 sends nothing back.
+- **Done when** port 2 carries a note and a SysEx out and back through the cable, port 1 still echoes, the kernel log shows no errors, and the debug block shows 0 dropped and 0 framing errors.
 
 ### B2: the controls send MIDI (planned)
 
