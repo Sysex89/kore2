@@ -62,7 +62,7 @@ Later milestones copy the I2C, input, output, LCD and drawing code when they nee
   - The debug block: `K2B0`, version 1, 1 boot; flags `03` (high speed, configured); 2 bus resets (Linux resets twice while enumerating); 14 SETUPs, 0 stalls; 2 endpoint resets (start and SET_CONFIGURATION; no SET_INTERFACE came); 2 OUT and 2 IN packets, 4 events each way (the note is 1 event, the SysEx 3: CIN 4, 4, 6); 0 skipped. The trace ends with SET_CONFIGURATION 1 and then the string reads for the jack names (strings 1 to 4).
   - A replug brought stock back (`17cc:4712`, `0.08`).
 
-### B1: the DIN port (built and tested offline 2026-11-08)
+### B1: the DIN port (passed on the unit 2026-11-08)
 
 - **Scope.** Port 2, "MIDI DIN" (cable 1), becomes the 5-pin jacks; port 1, "Controls", still echoes as in B0. Still no I2C, no PSoC, no LCD: B1 writes USB registers and the UART's SFRs, the same ones fw-A's M6 wrote on the unit.
 - **Code.** `common/din.c` and `din.h`, `b1/b1.c`; `umidi_get` split into `umidi_peek` and `umidi_next`.
@@ -93,6 +93,22 @@ Later milestones copy the I2C, input, output, LCD and drawing code when they nee
   - ucsim does not latch the stop bit in RB8, so there every byte counts as a framing error; on the unit SCON0 read `54` after M6's loop (notes 10.22). The core's model moved to `tests/usbsim.py`, shared with `sim_b0.py`.
 - **On the unit (the tester; README.md has the commands).** With the cable from MIDI OUT to MIDI IN (as for M6): load from stock; `amidi -l` lists the two ports; a note and a SysEx sent to port 2 come back on port 2, through the cable; port 1 still echoes; the peek shows the DIN counters. A long SysEx (`amidi -s` of a file, a few KB) comes back whole. Without the cable, port 2 sends nothing back.
 - **Done when** port 2 carries a note and a SysEx out and back through the cable, port 1 still echoes, the kernel log shows no errors, and the debug block shows 0 dropped and 0 framing errors.
+- **On the unit, 2026-11-08 [passed].** The tester loaded `b1.ihx` (built from `b8e4743`, md5 `777ccf8e…`) from stock with the cable from MIDI OUT to MIDI IN. The device came back as `1209:0001`, bcdDevice `b0.01`, product string "KORE 2 MIDI"; `amidi -l` listed `hw:0,0,0` Controls and `hw:0,0,1` MIDI DIN.
+  - Through the cable on port 2: `90 3C 7F` came back as 3 bytes and `F0 7D 01 02 03 04 05 F7` as 8, each unchanged. So the host's events left DIN OUT as MIDI bytes and came back in through the UART, the parser and cable 1.
+  - The long SysEx (`amidi -s`, 2,003 bytes: `F0 7D`, the 2000-byte ramp, `F7`) came back as a file identical to the one sent (`cmp`, and both equal the generator's output byte for byte). That exercises the backpressure end to end: the host's 512-byte packets were held at EP2 while the 128-byte send ring drained at 31,250 baud, and the 256-byte receive ring fed EP6 without losing a byte.
+  - Port 1 still echoed `90 3C 7F`.
+  - Steps 7 to 9 (no cable: nothing back; the debug block; the replug) were reported as passed by the owner without their output, so the DIN counters (dropped, stray, cut, framing, the ring's peak and the wait count) were not seen on the unit. The bench for fw-B (kore2view) should read them next time.
+  - Found while recording: README.md gave the long SysEx as 2,002 bytes; it is 2,003.
+
+### The bench for fw-B (planned, before B2; the owner, 2026-11-08)
+
+B0 and B1 were tested with hand-run `amidi` commands (README.md), and it showed: of B1's nine steps, three were accepted without output and the DIN counters were never read. fw-A had kore2view's bench for all of this, and the owner wants the same for fw-B. B2's acceptance test ("every control sends the right message") is kore2view's picture lighting the right widget, so the bench comes first. Three pieces:
+
+1. **A USB-MIDI client in libkore2** over libusb: open `1209:0001` with bcdDevice `0xB0nn`, note whether the OS's class driver had claimed interface 1 (`libusb_kernel_driver_active`: the portable replacement for reading `journalctl`), detach it, claim, and move 4-byte USB-MIDI events on EP2 OUT and EP6 IN. The same code a mapping-editor app would later use.
+2. **fw-B checks in `kore2view/src/fw.c`**: recognise `K2B` images, load, wait for `1209:0001`, run B0's echoes on both ports, B1's cable loop (note, SysEx, the 2,003-byte SysEx), decode the 0x80-byte debug block with every counter named (dropped, stray, cut, framing, the ring's peak, the waits), and the replug. Reusing the check, prompt and log machinery; SAVE LOG as the tester's report.
+3. **A MIDI source for the live view**: a table from fw-B's notes and CCs back to buttons, touches, knob steps and wheel clicks, so the panel picture lights from MIDI as it does from caiaq reports. The table is the one B2 puts in the 8051, so writing it on the host first fixes the map for the owner's review and gives the bench an oracle (fw-B has no stock to compare with).
+
+The fake-device harness (`make -C kore2view bench`) grows the same way: fw-B's `common/` under gcc as a second fake, so the bench logic is tested before the tester sees it, as it was for M6.
 
 ### B2: the controls send MIDI (planned)
 

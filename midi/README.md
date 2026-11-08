@@ -19,11 +19,15 @@ B0 enumerates as USB-MIDI and sends every event back on the port it came in on. 
 1. Build the loader: `make -C tools`. Plug the KORE 2 in, so stock is running (`lsusb -d 17cc:4712`).
 2. Load: `sudo tools/kore2_load load midi/build/b0.ihx --yes-load-ram`.
 3. After about 2 s: `lsusb -d 1209:0001 -v` shows the device with bcdDevice `b0.00`, and `journalctl -k | tail -20` shows `snd-usb-audio` binding to it.
-4. `amidi -l` lists the device (`KORE 2 MIDI`) with two ports: `hw:N,0,0` (Controls) and `hw:N,0,1` (MIDI DIN).
+4. `amidi -l` lists the device (`KORE 2 MIDI`) with two ports: `hw:N,0,0` (Controls) and `hw:N,0,1` (MIDI DIN), where N is the card number. Store the two port names in the shell:
+   ```
+   CTL=$(amidi -l | awk '/KORE 2 MIDI Controls/ {print $2}')
+   DIN=$(amidi -l | awk '/KORE 2 MIDI MIDI DIN/ {print $2}')
+   ```
 5. Echo, on each port:
    ```
-   amidi -p hw:N,0,0 -S "90 3C 7F" -d -t 1
-   amidi -p hw:N,0,1 -S "F0 7D 01 02 03 04 05 F7" -d -t 1
+   amidi -p $CTL -S "90 3C 7F" -d -t 1
+   amidi -p $DIN -S "F0 7D 01 02 03 04 05 F7" -d -t 1
    ```
    Each prints back what it sent.
 6. Optional, the debug block: `sudo tools/kore2_load peek 0x3e00 0x80` (it restarts the image, which re-enumerates). Layout: `common/debug.h`.
@@ -37,20 +41,26 @@ B1 makes port 2 the 5-pin jacks: what the host sends to port 2 goes out of MIDI 
 
 1. Plug the cable from MIDI OUT to MIDI IN. Plug the KORE 2 in, so stock is running (`lsusb -d 17cc:4712`).
 2. Load: `sudo tools/kore2_load load midi/build/b1.ihx --yes-load-ram`.
-3. After about 2 s: `lsusb -d 1209:0001 -v | grep -E 'bcdDevice|iProduct'` shows bcdDevice `b0.01`; `amidi -l` lists the two ports as for B0 (`hw:N,0,0` Controls, `hw:N,0,1` MIDI DIN).
+3. After about 2 s: `lsusb -d 1209:0001 -v | grep -E 'bcdDevice|iProduct'` shows bcdDevice `b0.01`; `amidi -l` lists the two ports as for B0 (`hw:N,0,0` Controls, `hw:N,0,1` MIDI DIN, where N is the card number). Then, in the same shell, store the two port names for the steps below:
+   ```
+   CTL=$(amidi -l | awk '/KORE 2 MIDI Controls/ {print $2}')
+   DIN=$(amidi -l | awk '/KORE 2 MIDI MIDI DIN/ {print $2}')
+   echo $CTL $DIN
+   ```
+   It prints two port names, such as `hw:0,0,0 hw:0,0,1`.
 4. Through the cable, on port 2:
    ```
-   amidi -p hw:N,0,1 -S "90 3C 7F" -d -t 1
-   amidi -p hw:N,0,1 -S "F0 7D 01 02 03 04 05 F7" -d -t 1
+   amidi -p $DIN -S "90 3C 7F" -d -t 1
+   amidi -p $DIN -S "F0 7D 01 02 03 04 05 F7" -d -t 1
    ```
    Each prints back what it sent: this time it went out of MIDI OUT and came back in on MIDI IN.
-5. A long SysEx through the cable (2,002 bytes, about 0.7 s on the wire):
+5. A long SysEx through the cable (2,003 bytes, about 0.7 s on the wire):
    ```
    python3 -c 'import sys; sys.stdout.buffer.write(bytes([0xF0, 0x7D]) + bytes(i & 0x7F for i in range(2000)) + bytes([0xF7]))' > /tmp/long.syx
-   amidi -p hw:N,0,1 -s /tmp/long.syx -r /tmp/back.syx -t 2
+   amidi -p $DIN -s /tmp/long.syx -r /tmp/back.syx -t 2
    cmp /tmp/long.syx /tmp/back.syx && echo same
    ```
-6. Port 1 still echoes: `amidi -p hw:N,0,0 -S "90 3C 7F" -d -t 1`.
+6. Port 1 still echoes: `amidi -p $CTL -S "90 3C 7F" -d -t 1`.
 7. Unplug the cable from MIDI IN and repeat the note of step 4: nothing comes back.
 8. The debug block: `sudo tools/kore2_load peek 0x3e00 0x80` (it restarts the image). From byte 0x60 on: bytes in and out on the jacks, events each way, how often the host waited, then dropped, stray, cut and framing-error counts (all four should be 0), the receive ring's peak, and the last 8 bytes each way. Layout: `common/debug.h`.
 9. Unplug and replug: stock is back.
@@ -64,3 +74,4 @@ An image that ran on the unit, as it was built then. A later change to `common/`
 | Image | Commit | md5 | On the unit |
 |---|---|---|---|
 | B0 | `0f7696f` | `d557ad41175d8dcaeb349cdcbd03d451` | 2026-11-07, passed (MILESTONES.md B0) |
+| B1 | `b8e4743` | `777ccf8e1015690824d93c72f076e587` | 2026-11-08, passed (MILESTONES.md B1) |
