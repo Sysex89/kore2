@@ -12,6 +12,10 @@ make -C midi test     # host tests under gcc
 make -C midi sim      # the real image in ucsim (s51, from the sdcc package)
 ```
 
+## On the bench (kore2view), from 2026-11-10
+
+`kore2view` lists `midi/build/*.ihx` in its firmware dropdown and runs each image's checks, as it does for fw-A: `sudo kore2view/kore2view --detach`, pick `b0.ihx` or `b1.ihx`, LOAD twice, wait about 15 s, replug, press a button, SAVE LOG. For B1 plug the cable from MIDI OUT to MIDI IN first. The checks and what they send are in `kore2view/README.md` ("Firmware bench"); the log decodes the debug block with every counter named. Built and tested against the fake device (`make -C kore2view bench`); the unit's first run on the bench is the next step. The hand-run commands below are the earlier way, kept because they also show the OS's own MIDI ports (`amidi -l`) at work.
+
 ## Running B0 on the unit
 
 B0 enumerates as USB-MIDI and sends every event back on the port it came in on. It does not touch the panel: no LEDs, no LCD, no PSoC.

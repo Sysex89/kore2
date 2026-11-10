@@ -18,7 +18,7 @@ Everything known about the device was learned by reading NI's driver installers 
 | `libkore2` | Decodes buttons, knobs, wheel and touch; pedals are passed through raw |
 | `kore2view` | Input mapping confirmed on the real unit; firmware test bench ran M0 on the unit |
 | `fw/` | First test image (M0) runs on the unit; M1 (USB enumeration) passes on the unit too; M2 (EP1 commands) passes on the unit, and the Linux driver accepts it; M3 (buttons, knobs, wheel, pedals) passes on the unit too: our firmware reads the panel and reports it as stock does; M4 (the panel lights and NI's startup sweep) passes on the unit too, and every light sits where the tables say; M5 (the display, with our firmware's own animated splash until the computer takes the display over) passes on the unit too; M6 (the MIDI jacks) passes on the unit, MIDI looped through a cable on both firmwares. EE, a tool image that reads the controller's boot EEPROM into RAM so each unit's original firmware can be backed up before anything is ever written, ran on the unit: the backup was read twice, identically, with no errors |
-| `midi/` | fw-B, a new firmware that makes the controller a standard USB-MIDI device, needing no NI driver: B0 (it enumerates as USB-MIDI and echoes what it receives) passed on the unit; B1 (the 5-pin MIDI jacks as a second port) passed on the unit too: a 2 KB SysEx went out of MIDI OUT and came back in through MIDI IN unchanged |
+| `midi/` | fw-B, a new firmware that makes the controller a standard USB-MIDI device, needing no NI driver: B0 (it enumerates as USB-MIDI and echoes what it receives) passed on the unit; B1 (the 5-pin MIDI jacks as a second port) passed on the unit too: a 2 KB SysEx went out of MIDI OUT and came back in through MIDI IN unchanged. Both now have their checks in the app's test bench, like the fw-A firmwares (built and tested without a unit; the tester's run is next) |
 
 **Safety.** The controller boots from a small EEPROM, and its panel runs on five PSoC chips. Nothing in this project writes either of them. Test firmware goes into the USB chip's RAM only, so **unplugging the controller always brings the original firmware back**.
 
@@ -50,6 +50,7 @@ Build, from the top of this folder (always build on the machine you run on):
 ```
 make -C kore2view        # the app (also builds libkore2)
 make -C fw               # the test firmware, fw/build/m0.ihx and m1.ihx
+make -C midi             # the USB-MIDI firmware, midi/build/b0.ihx and b1.ihx
 ```
 
 If `make -C fw` fails, copy the `.ihx` files you were sent into `fw/build/` instead.
@@ -76,6 +77,18 @@ M0 is a tiny program that does nothing but count. It proves that our own code ca
    - anything the controller itself did (lights, display) that looked odd.
 
 If anything shows **FAIL**, or the header turns red: click **SAVE LOG** first, then unplug the controller, wait 5 seconds, plug it back in, and send the same things. Nothing in this test can change the controller permanently.
+
+### Test firmware B1 (the USB-MIDI firmware, on the bench)
+
+B1 belongs to fw-B, the firmware that turns the controller into a standard USB-MIDI device. You ran it once with typed commands; this time the app does the same checks and reads the firmware's own counters, which were never seen last time. Close any music program that uses MIDI first: the app borrows the controller's MIDI ports while it tests.
+
+1. Plug the MIDI cable from the controller's **MIDI OUT** to its own **MIDI IN**, as for M6.
+2. Pull, then `make -C kore2view && make -C midi`, run `sudo ./kore2view --detach`, pick `b1.ihx` in the dropdown (it is below the `m...` files) and click LOAD twice.
+3. Hands off for about 15 seconds. The panel goes dark and stays dark: this firmware does not drive the lights or the display yet. Every line of the checklist should read **PASS** except the last.
+4. Unplug, wait 5 seconds, plug back in, press a button, and wait for the last line to read **PASS**.
+5. Click **SAVE LOG** and send the file and a screenshot.
+
+If you have a minute more: pull the cable out of MIDI IN and do steps 2 to 5 again. The two "Port 2 loop" lines should then say **skip**, and the rest **PASS**. If a synthesizer is plugged into MIDI OUT instead of the cable, it gets one short note (middle C) and two messages it ignores.
 
 ### Test firmware EE (the EEPROM backup)
 
