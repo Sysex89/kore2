@@ -94,6 +94,12 @@ int k2_fx2_get_descriptor(k2_fx2 *f, uint8_t type, uint8_t index, uint16_t langi
                                    TIMEOUT_MS);
 }
 
+int k2_fx2_driver_active(k2_fx2 *f, int iface)
+{
+    int r = libusb_kernel_driver_active(f->h, iface);
+    return r == 1 ? 1 : r == 0 ? 0 : -1;
+}
+
 /* ---- the only two ways this file talks to the device's RAM ---- */
 
 static int ram_read(k2_fx2 *f, unsigned addr, uint8_t *buf, unsigned len, const k2_fx2_cb *cb, const char *stage)

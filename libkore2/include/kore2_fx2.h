@@ -105,6 +105,13 @@ k2_fx2_result k2_fx2_load(k2_fx2 *f, const k2_image *im, int ramtest_first, cons
  * (LIBUSB_ERROR_PIPE = -9 when the device stalls the request). */
 int k2_fx2_get_descriptor(k2_fx2 *f, uint8_t type, uint8_t index, uint16_t langid, uint8_t *buf, int len);
 
+/* Whether a driver of the OS holds an interface now: 1 yes, 0 no, -1 if the
+ * OS does not say (Windows) or the call failed. It asks, and changes nothing.
+ * For fw-B this is how the bench sees the OS's MIDI class driver bind
+ * (interface 0 AudioControl, 1 MIDIStreaming); for stock and fw-A, interface
+ * 0 is snd-usb-caiaq's on Linux. */
+int k2_fx2_driver_active(k2_fx2 *f, int iface);
+
 #ifdef __cplusplus
 }
 #endif
