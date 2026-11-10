@@ -7,6 +7,9 @@
  *   --fw-dir DIR                            where the LOAD dropdown looks for *.ihx
  *                                           (default: fw/build and midi/build next to
  *                                           this checkout: fw-A's images, then fw-B's)
+ *   --backup FILE|DIR                       the backup of U101 the safe-mode test loads from,
+ *                                           or a directory to take the newest u101-*.bin from
+ *                                           (default: the newest next to the app)
  *   --screenshot OUT.bmp [--after SECONDS]  save one frame and exit (for testing)
  *
  * The firmware column (live mode) can write the device's RAM through 0xA0, and
@@ -32,7 +35,8 @@ static void usage(const char *a0)
             "       add --screenshot OUT.bmp [--after SECONDS] to save one frame and exit\n"
             "  --detach  detach snd-usb-caiaq while the device is open (live mode)\n"
             "  --ids     start with raw bit/knob/analog ids shown under each widget\n"
-            "  --fw-dir DIR  firmware images for the LOAD dropdown (default fw/build and midi/build)\n",
+            "  --fw-dir DIR  firmware images for the LOAD dropdown (default fw/build and midi/build)\n"
+            "  --backup FILE the U101 backup safemode.ihx loads NI's firmware from (default: newest u101-*.bin here)\n",
             a0, a0);
 }
 
@@ -62,7 +66,7 @@ static void default_fw_dir(char *out, size_t cap, const char *tree)
 
 int main(int argc, char **argv)
 {
-    const char *replay = NULL, *shot = NULL, *fw_dir = NULL;
+    const char *replay = NULL, *shot = NULL, *fw_dir = NULL, *backup = NULL;
     double speed = 1.0, after = 3.0;
     int detach = 0;
     view_opts opts = {0};
@@ -74,6 +78,7 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[i], "--screenshot") && i + 1 < argc) shot = argv[++i];
         else if (!strcmp(argv[i], "--after") && i + 1 < argc) after = atof(argv[++i]);
         else if (!strcmp(argv[i], "--fw-dir") && i + 1 < argc) fw_dir = argv[++i];
+        else if (!strcmp(argv[i], "--backup") && i + 1 < argc) backup = argv[++i];
         else { usage(argv[0]); return 1; }
     }
     if (speed <= 0) { usage(argv[0]); return 1; }
@@ -113,6 +118,8 @@ int main(int argc, char **argv)
     }
     fw_worker *fw = fw_create();
     fw_set_source(fw, src);
+    if (fw && backup)
+        fw_set_backup(fw, backup);
     static fwpanel fwp;
     static fw_status fws;
     fwpanel_init(&fwp, dir, dir2, !replay && fw);

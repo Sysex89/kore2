@@ -66,6 +66,13 @@ int fdev_kdriver_detach(unsigned gen, int iface);
 int fdev_kdriver_attach(unsigned gen, int iface, int midi_free);
 unsigned fdev_kdriver_took(void); /* IN packets the class driver read while it held interface 1 */
 void fdev_no_class_driver(void);  /* before fdev_start: an OS with no MIDI class driver, which never binds */
+/* The boot EEPROM's 8 KB, as the EE image dumps them: the bench writes them
+ * to a file to have a backup to load from (the safe-mode test). After
+ * fdev_start. */
+void fdev_u101(uint8_t out[0x2000]);
+/* Before fdev_start: the core's own device (what the bus shows while RENUM is
+ * 0) has Cypress's IDs 04b4:8613 instead of the EEPROM header's. */
+void fdev_core_cypress_ids(void);
 
 /* ---- the person's side (bench.c) ---- */
 

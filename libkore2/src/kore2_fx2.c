@@ -37,6 +37,19 @@ static void prog(const k2_fx2_cb *cb, const char *stage, unsigned done, unsigned
         cb->progress(cb->user, stage, done, total);
 }
 
+static void fill_info(k2_fx2_info *info, libusb_device *dev, const struct libusb_device_descriptor *d)
+{
+    memset(info, 0, sizeof *info);
+    info->bcd_device = d->bcdDevice;
+    info->bus = libusb_get_bus_number(dev);
+    info->address = libusb_get_device_address(dev);
+    info->vid = d->idVendor;
+    info->pid = d->idProduct;
+    info->dev_class = d->bDeviceClass;
+    int n = libusb_get_port_numbers(dev, info->port, sizeof info->port);
+    info->port_n = n > 0 ? (uint8_t)n : 0;
+}
+
 k2_fx2 *k2_fx2_open(k2_fx2_info *info, const char **err)
 {
     k2_fx2 *f = calloc(1, sizeof *f);
@@ -66,14 +79,60 @@ k2_fx2 *k2_fx2_open(k2_fx2_info *info, const char **err)
     }
     libusb_device *dev = libusb_get_device(f->h);
     libusb_get_device_descriptor(dev, &d);
-    if (info) {
-        info->bcd_device = d.bcdDevice;
-        info->bus = libusb_get_bus_number(dev);
-        info->address = libusb_get_device_address(dev);
-        info->vid = d.idVendor;
-        info->pid = d.idProduct;
-    }
+    if (info)
+        fill_info(info, dev, &d);
     if (err) *err = NULL;
+    return f;
+}
+
+k2_fx2 *k2_fx2_open_port(const k2_fx2_info *where, k2_fx2_info *info, const char **err)
+{
+    const char *e = NULL;
+    k2_fx2 *f = NULL;
+    libusb_device **list = NULL;
+    if (!where->port_n) {
+        e = "the KORE 2's USB port is not known (the OS gave no port path), so its device cannot be told from others";
+        goto out;
+    }
+    f = calloc(1, sizeof *f);
+    if (!f || libusb_init(&f->ctx) < 0) {
+        e = f ? "libusb_init failed" : "out of memory";
+        free(f);
+        f = NULL;
+        goto out;
+    }
+    ssize_t n = libusb_get_device_list(f->ctx, &list);
+    e = "no device on the KORE 2's USB port";
+    for (ssize_t i = 0; i < n && !f->h; i++) {
+        uint8_t port[7];
+        struct libusb_device_descriptor d;
+        int pn = libusb_get_port_numbers(list[i], port, sizeof port);
+        if (libusb_get_bus_number(list[i]) != where->bus || pn != where->port_n || memcmp(port, where->port, (size_t)pn))
+            continue;
+        if (libusb_get_device_descriptor(list[i], &d) < 0)
+            continue;
+        if (d.bDeviceClass != 0xFF) {
+            e = "the device on the KORE 2's USB port is not of the vendor class (ff): not opened";
+            break;
+        }
+        if (libusb_open(list[i], &f->h) < 0) {
+            f->h = NULL;
+            e = "cannot open the device on the KORE 2's USB port (no permission: try sudo)";
+            break;
+        }
+        if (info)
+            fill_info(info, list[i], &d);
+        e = NULL;
+    }
+    if (!f->h) {
+        libusb_exit(f->ctx);
+        free(f);
+        f = NULL;
+    }
+out:
+    if (list)
+        libusb_free_device_list(list, 1);
+    if (err) *err = e;
     return f;
 }
 

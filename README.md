@@ -17,7 +17,7 @@ Everything known about the device was learned by reading NI's driver installers 
 | Protocol notes (`docs/`) | USB protocol, LED map, LCD and input reports largely understood |
 | `libkore2` | Decodes buttons, knobs, wheel and touch; pedals are passed through raw |
 | `kore2view` | Input mapping confirmed on the real unit; firmware test bench ran M0 on the unit |
-| `fw/` | First test image (M0) runs on the unit; M1 (USB enumeration) passes on the unit too; M2 (EP1 commands) passes on the unit, and the Linux driver accepts it; M3 (buttons, knobs, wheel, pedals) passes on the unit too: our firmware reads the panel and reports it as stock does; M4 (the panel lights and NI's startup sweep) passes on the unit too, and every light sits where the tables say; M5 (the display, with our firmware's own animated splash until the computer takes the display over) passes on the unit too; M6 (the MIDI jacks) passes on the unit, MIDI looped through a cable on both firmwares. EE, a tool image that reads the controller's boot EEPROM into RAM so each unit's original firmware can be backed up before anything is ever written, ran on the unit: the backup was read twice, identically, with no errors |
+| `fw/` | First test image (M0) runs on the unit; M1 (USB enumeration) passes on the unit too; M2 (EP1 commands) passes on the unit, and the Linux driver accepts it; M3 (buttons, knobs, wheel, pedals) passes on the unit too: our firmware reads the panel and reports it as stock does; M4 (the panel lights and NI's startup sweep) passes on the unit too, and every light sits where the tables say; M5 (the display, with our firmware's own animated splash until the computer takes the display over) passes on the unit too; M6 (the MIDI jacks) passes on the unit, MIDI looped through a cable on both firmwares. EE, a tool image that reads the controller's boot EEPROM into RAM so each unit's original firmware can be backed up before anything is ever written, ran on the unit: the backup was read twice, identically, with no errors. SM, a test of the "safe mode" a firmware stored in the controller would need, is built and tested without a unit; it also rehearses a rescue by loading NI's firmware from that backup |
 | `midi/` | fw-B, a new firmware that makes the controller a standard USB-MIDI device, needing no NI driver: B0 (it enumerates as USB-MIDI and echoes what it receives) passed on the unit; B1 (the 5-pin MIDI jacks as a second port) passed on the unit too: a 2 KB SysEx went out of MIDI OUT and came back in through MIDI IN unchanged. Both now have their checks in the app's test bench, like the fw-A firmwares (built and tested without a unit; the tester's run is next) |
 
 **Safety.** The controller boots from a small EEPROM, and its panel runs on five PSoC chips. Nothing in this project writes either of them. Test firmware goes into the USB chip's RAM only, so **unplugging the controller always brings the original firmware back**.
@@ -77,6 +77,20 @@ M0 is a tiny program that does nothing but count. It proves that our own code ca
    - anything the controller itself did (lights, display) that looked odd.
 
 If anything shows **FAIL**, or the header turns red: click **SAVE LOG** first, then unplug the controller, wait 5 seconds, plug it back in, and send the same things. Nothing in this test can change the controller permanently.
+
+### Test firmware SM (the safe-mode test)
+
+SM tests an idea for later: a "safe mode" that would let a controller be rescued if a firmware update ever went wrong. It writes nothing permanent. It makes the USB chip show itself to the computer in its bare, built-in form, and then the app loads NI's own firmware into it from the backup file you made with EE (`u101-...bin`, in the `kore2view/` folder). If that file is gone, run `eedump.ihx` once more first.
+
+1. Pull, then `make -C kore2view && make -C fw`, run `sudo ./kore2view --detach`, pick `safemode.ihx` and click LOAD twice.
+2. Hands off. The panel goes dark for about 15 seconds while the first five lines of the checklist run.
+3. Then the controller should come back to life **without being unplugged**, its lights doing their start-up sweep as after a plug-in. When the top line asks, **press any button**. The line "v8 runs" should turn to **PASS**.
+4. Unplug, wait 5 seconds, plug back in, press a button, and wait for the last line to read **PASS**.
+5. Click **SAVE LOG** and send the file and a screenshot. If the checklist stopped at "Chip's own USB device", also send the output of `sudo journalctl -k | tail -60`, taken before you unplug.
+
+### Hardware check with a multimeter (the boot chip and the jumper JP2)
+
+Separate from the tests above, and done with the controller unplugged: 17 resistance readings on the small boot chip and the jumper next to it. They tell us whether that chip can be written at all and what the jumper is for. The steps, the pin drawing and the table to fill in are in [`docs/multimeter-u101.md`](docs/multimeter-u101.md). The jumper stays on.
 
 ### Test firmware B1 (the USB-MIDI firmware, on the bench)
 

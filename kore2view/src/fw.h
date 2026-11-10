@@ -12,6 +12,9 @@
  * For fw-B (midi/, a USB-MIDI class device) it also sends MIDI: a note on and
  * off and SysExes with the development ID 7D, to both ports; with a cable from
  * MIDI OUT to MIDI IN the second port's go out of the jack and come back.
+ * For SM (fw/safemode) it also loads a second image into RAM: NI's own
+ * firmware, read from the backup file of U101, through the FX2 core's own
+ * device. That is what the chip does with U101 at every power-up.
  */
 #ifndef FW_H
 #define FW_H
@@ -32,6 +35,8 @@ typedef enum {
     FW_TEST_M5,   /* fw/m5: as M4, plus 08, the splash and a picture sent by the host, both judged by the person (M5) */
     FW_TEST_M6,   /* fw/m6: as M5, plus 06/07 compared with stock's, and MIDI OUT looped to MIDI IN if a cable is there (M6) */
     FW_TEST_EEDUMP, /* fw/eedump: the U101 EEPROM read into RAM by the image, peeked twice, decoded and saved (EE) */
+    FW_TEST_SAFEMODE, /* fw/safemode: the image hands EP0 back to the FX2 core; what the bus then shows, a peek through it,
+                         and NI's firmware loaded into RAM from the backup of U101 through it (SM) */
     FW_TEST_B0,   /* midi/b0: fw-B enumerates as USB-MIDI, the OS's class driver binds, both ports echo (midi/MILESTONES.md B0) */
     FW_TEST_B1,   /* midi/b1: as B0, with port 2 through the 5-pin jacks and a cable from MIDI OUT to MIDI IN (B1) */
 } fw_test;
@@ -105,6 +110,10 @@ int fw_start_peek(fw_worker *w);
 /* The live view, so M2's checks can hold it off the device while they claim
  * the interface (source_hold). Call once, before any job. */
 void fw_set_source(fw_worker *w, source *s);
+/* The backup of U101 (a u101-*.bin the EE image's check saved) that SM loads
+ * NI's firmware from: a file, or a directory to take the newest from. NULL or
+ * "": the newest one next to the app, then in the current directory. */
+void fw_set_backup(fw_worker *w, const char *path);
 void fw_get(fw_worker *w, fw_status *out);
 /* What the live view saw, once a frame. This is how the "replug restores
  * stock" check sees stock come back (bcdDevice 0x0008 and input), and how

@@ -34,6 +34,7 @@
 enum { EE_ST_START, EE_ST_PROBE, EE_ST_DUMP, EE_ST_DONE, EE_ST_NOCHIP, EE_ST_FAILED };
 /* fw-B (midi/): the fw_id strings of b0.c and b1.c, and the debug block of
  * midi/common/debug.h (layout 2) */
+#define SM_ID "KORE2-FW-A SM safe-mode test" /* safemode.c's fw_id, whole */
 #define B0_ID "KORE2-FW-B B0 usb-midi loopback"
 #define B1_ID "KORE2-FW-B B1 usb-midi din"
 #define FWB_DBG_LEN 0x80
@@ -97,6 +98,7 @@ int fw_scan(const char *dir, fw_entry *out, int max)
                   : k2_image_has(&im, M5_ID) ? FW_TEST_M5
                   : k2_image_has(&im, M6_ID) ? FW_TEST_M6
                   : k2_image_has(&im, EE_ID) ? FW_TEST_EEDUMP
+                  : k2_image_has(&im, SM_ID) ? FW_TEST_SAFEMODE
                   : k2_image_has(&im, B0_ID) ? FW_TEST_B0
                   : k2_image_has(&im, B1_ID) ? FW_TEST_B1
                                              : FW_TEST_NONE;
@@ -124,6 +126,7 @@ const char *fw_test_name(fw_test t)
            : t == FW_TEST_M5 ? "M5 LCD check"
            : t == FW_TEST_M6 ? "M6 MIDI check"
            : t == FW_TEST_EEDUMP ? "EE U101 EEPROM dump"
+           : t == FW_TEST_SAFEMODE ? "SM safe-mode test"
            : t == FW_TEST_B0 ? "B0 USB-MIDI echo check"
            : t == FW_TEST_B1 ? "B1 MIDI DIN check"
                              : "load + verify only";
@@ -146,8 +149,12 @@ struct fw_worker {
     int held_known;
     uint8_t held_bus, held_addr; /* the device instance left held; a replug changes these */
     fw_test running;             /* the test of the image last loaded good, so peeks decode its layout */
-    /* replug watch (UI thread via fw_observe_source, worker arms it), guarded by lock */
-    int watch, saw_lost, replug_check;
+    /* replug watch (UI thread via fw_observe_source, worker arms it), guarded by lock.
+     * watch_rescue: the same watch, armed by SM for stock's firmware started
+     * from RAM out of the backup, with no replug: it passes its check and
+     * leaves the device state as it is. */
+    int watch, saw_lost, replug_check, watch_rescue;
+    char backup[600]; /* the backup of U101 to load from (--backup), "" = the newest next to the app; guarded by lock */
     long base_events;
     /* M3's controls watch: input of each kind from the clone, guarded by lock */
     int ctl_watch, ctl_check, ctl_based, ctl_missing;
@@ -374,6 +381,7 @@ static void arm_replug(fw_worker *w, int idx)
 {
     SDL_LockMutex(w->lock);
     w->watch = 1;
+    w->watch_rescue = 0;
     w->saw_lost = 0;
     w->replug_check = idx;
     SDL_UnlockMutex(w->lock);
@@ -2491,6 +2499,314 @@ static void fwb_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, co
     k2_fx2_close(f);
 }
 
+/* ---- SM: the safe-mode test (fw/safemode) and a rescue from the backup ---- */
+
+/* Decodes the SM image's status block (fw/safemode/safemode.h) into the log. */
+static void sm_log_block(fw_worker *w, const uint8_t *d)
+{
+    static const char *const state[] = {"started", "off the bus", "handed back"};
+    wlog(w, "K2SM v%u: boots %u, state %u (%s), chip revision %02x, CPUCS found %02x, idle counter %lu", d[4], d[5], d[6],
+         d[6] < 3 ? state[d[6]] : "?", d[7], d[8], (unsigned long)le32(d + 0x10));
+    wlog(w, "K2SM USBCS (b7 high speed, b3 DISCON, b1 RENUM): found %02x, off the bus %02x, reconnected %02x, at the "
+            "peek %02x",
+         d[9], d[0x0A], d[0x0B], d[0x0C]);
+}
+
+enum { CS_RAMTEST, CS_LOAD, CS_OWN, CS_PEEK, CS_AGAIN, CS_BACKUP, CS_LOADV8, CS_RUNS, CS_REPLUG };
+
+/* Waits for a device on the KORE 2's USB port at another address than old's:
+ * any vendor-class device (want_bcd < 0), or 17cc:4712 with that bcdDevice.
+ * The port is what says it is the KORE 2, since the FX2 core's own device has
+ * IDs that are not ours. Every change on the port is logged with its time,
+ * as wait_clone does for a clone. */
+static k2_fx2 *wait_port(fw_worker *w, const char *who, const k2_fx2_info *port, const k2_fx2_info *old, int want_bcd,
+                         k2_fx2_info *now, unsigned *ms)
+{
+    Uint64 t0 = SDL_GetTicks();
+    k2_fx2_info last = *old;
+    int present = 1;
+    const char *said = NULL;
+    while (!quitting(w) && SDL_GetTicks() - t0 < REENUM_MS) {
+        k2_fx2_info in;
+        const char *err = NULL;
+        k2_fx2 *f = k2_fx2_open_port(port, &in, &err);
+        unsigned t = (unsigned)(SDL_GetTicks() - t0);
+        if (f) {
+            int right = want_bcd < 0 || (in.vid == K2_VID && in.pid == K2_PID && in.bcd_device == (unsigned)want_bcd);
+            if (in.address != old->address && right) {
+                *now = in;
+                *ms = t;
+                return f;
+            }
+            if (!present || in.vid != last.vid || in.pid != last.pid || in.bcd_device != last.bcd_device ||
+                in.address != last.address)
+                wlog(w, "%s: +%u ms: %04x:%04x bcdDevice 0x%04x on the port, address %u", who, t, in.vid, in.pid,
+                     in.bcd_device, in.address);
+            present = 1;
+            last = in;
+            k2_fx2_close(f);
+        } else {
+            if (present || err != said)
+                wlog(w, "%s: +%u ms: %s", who, t, err ? err : "nothing on the port");
+            present = 0;
+            said = err;
+        }
+        SDL_Delay(200);
+    }
+    if (present)
+        wlog(w, "%s: nothing new within %u ms; the port still shows %04x:%04x bcdDevice 0x%04x, address %u", who, REENUM_MS,
+             last.vid, last.pid, last.bcd_device, last.address);
+    else
+        wlog(w, "%s: nothing on the port within %u ms", who, REENUM_MS);
+    return NULL;
+}
+
+/* The newest u101-<date>-<time>.bin (the EE image's dump) in dir, by name. 1 if found. */
+static int newest_backup(const char *dir, char *path, size_t cap)
+{
+    int count = 0, best = -1;
+    char **names = SDL_GlobDirectory(dir, "u101-*.bin", 0, &count);
+    if (!names)
+        return 0;
+    for (int i = 0; i < count; i++)
+        if (best < 0 || strcmp(names[i], names[best]) > 0)
+            best = i;
+    if (best >= 0)
+        snprintf(path, cap, "%s%s%s", dir, dir[0] && dir[strlen(dir) - 1] != '/' ? "/" : "", names[best]);
+    SDL_free(names);
+    return best >= 0;
+}
+
+/* Reads the backup of U101 (the file given with --backup, or the newest
+ * u101-*.bin in the directory given, or else next to the app, then in the
+ * current directory) into a RAM image. The file holds the unit's serial number: nothing of its content is
+ * logged but the record count, the sizes and the header. Returns the
+ * firmware's bcdDevice, or -1 with check idx failed or skipped. */
+static int sm_backup(fw_worker *w, int idx, k2_image *im)
+{
+    static uint8_t ee[0x10000];
+    char path[700] = "", err[200];
+    set_check(w, idx, CK_RUN, NULL);
+    SDL_LockMutex(w->lock);
+    SDL_strlcpy(path, w->backup, sizeof path);
+    SDL_UnlockMutex(w->lock);
+    SDL_PathInfo pi;
+    char dir[600] = "";
+    if (path[0] && SDL_GetPathInfo(path, &pi) && pi.type == SDL_PATHTYPE_DIRECTORY)
+        SDL_strlcpy(dir, path, sizeof dir); /* --backup named a directory: the newest in it */
+    if (!path[0] || dir[0]) {
+        const char *base = SDL_GetBasePath();
+        int found = dir[0] ? newest_backup(dir, path, sizeof path)
+                           : (base && newest_backup(base, path, sizeof path)) || newest_backup(".", path, sizeof path);
+        if (!found) {
+            wlog(w, "rescue: no u101-*.bin %s%s. Run eedump.ihx first (it saves one), or start kore2view with --backup "
+                    "FILE",
+                 dir[0] ? "in " : "next to the app or in the current directory", dir);
+            set_check(w, idx, CK_SKIP, "none found: run eedump.ihx first");
+            return -1;
+        }
+    }
+    FILE *fp = fopen(path, "rb");
+    size_t n = fp ? fread(ee, 1, sizeof ee, fp) : 0;
+    if (fp)
+        fclose(fp);
+    const char *name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+    if (!fp) {
+        wlog(w, "rescue: cannot read %s: %s", path, strerror(errno));
+        set_check(w, idx, CK_FAIL, "cannot read the file");
+        return -1;
+    }
+    k2_c2_info info;
+    if (k2_c2_parse(ee, n, im, &info, err, sizeof err)) {
+        wlog(w, "rescue: %s (%zu bytes) is not a boot image this can load: %s", path, n, err);
+        set_check(w, idx, CK_FAIL, "not a C2 boot image (see log)");
+        return -1;
+    }
+    int bcd = image_bcd(im);
+    wlog(w, "rescue: backup %s, %zu bytes: C2, header %04x:%04x, config %02x, %u records, %u firmware bytes in "
+            "0x%04x..0x%04x; its device descriptor: %s",
+         path, n, info.vid, info.pid, info.config, info.records, im->bytes, im->lo, im->hi - 1,
+         bcd < 0 ? "NONE for 17cc:4712" : "17cc:4712");
+    if (bcd < 0) {
+        set_check(w, idx, CK_FAIL, "no KORE 2 firmware in it");
+        return -1;
+    }
+    wlog(w, "rescue: the firmware in it reports bcdDevice 0x%04x", bcd);
+    set_check(w, idx, CK_PASS, "%.20s: %u rec, %u B", name, info.records, im->bytes);
+    return bcd;
+}
+
+static void sm_checks(fw_worker *w, const k2_fx2_info *before, const k2_fx2_cb *cb)
+{
+    static k2_image v8; /* one job at a time */
+    k2_fx2_info own, again, stock;
+    unsigned ms = 0;
+    uint8_t d[64], buf[255];
+
+    /* 1. the image leaves the bus, clears RENUM and reconnects: what comes back? */
+    set_check(w, CS_OWN, CK_RUN, "waiting for it to come back");
+    if (!before->port_n) {
+        wlog(w, "SM: this OS gives no USB port path for the KORE 2, so the chip's own device cannot be told from others");
+        set_check(w, CS_OWN, CK_FAIL, "no USB port path from this OS");
+        skip_from(w, CS_OWN + 1);
+        return;
+    }
+    char where[40];
+    int k = 0;
+    for (int i = 0; i < before->port_n && k < (int)sizeof where - 4; i++)
+        k += snprintf(where + k, sizeof where - (size_t)k, "%s%u", i ? "." : "", before->port[i]);
+    wlog(w, "SM: waiting up to %u ms for whatever the chip presents on the KORE 2's port (bus %u, port %s)", REENUM_MS,
+         before->bus, where);
+    k2_fx2 *f = wait_port(w, "SM", before, before, -1, &own, &ms);
+    if (!f) {
+        set_check(w, CS_OWN, CK_FAIL, "nothing came back on the port");
+        skip_from(w, CS_OWN + 1);
+        return;
+    }
+    const char *whose = own.vid == 0x04b4 && own.pid == 0x8613 ? "Cypress's own IDs"
+                        : own.vid == K2_VID && own.pid == K2_PID ? "the KORE 2's IDs"
+                        : !own.vid && !own.pid ? "all zero, as the header of the tester's U101 (notes 10.24)"
+                        : "neither Cypress's nor the KORE 2's: the boot EEPROM header's, if they match its dump";
+    wlog(w, "SM: back after %u ms as %04x:%04x bcdDevice 0x%04x, class %02x, address %u (%s)", ms, own.vid, own.pid,
+         own.bcd_device, own.dev_class, own.address, whose);
+    int n = k2_fx2_get_descriptor(f, 1, 0, 0, buf, sizeof buf);
+    if (n > 0)
+        wlog_hex(w, "SM device", buf, n);
+    n = k2_fx2_get_descriptor(f, 2, 0, 0, buf, sizeof buf);
+    wlog(w, "SM: its configuration descriptor: %d bytes", n);
+    if (n > 0)
+        wlog_hex(w, "SM config", buf, n);
+    n = k2_fx2_get_descriptor(f, 3, 0, 0, buf, sizeof buf);
+    wlog(w, "SM: its string 0: %d (%s)", n, n < 0 ? "none: a libusb error, -9 is a stall" : "bytes");
+    set_check(w, CS_OWN, CK_PASS, "%04x:%04x %x.%02x after %u ms", own.vid, own.pid, own.bcd_device >> 8,
+              own.bcd_device & 0xff, ms);
+
+    /* 2. does it take 0xA0? A peek is a hold, a read and a release. */
+    nap(w, 500);
+    set_check(w, CS_PEEK, CK_RUN, NULL);
+    if (k2_fx2_peek(f, M0_ADDR, d, sizeof d, cb) != K2_FX2_OK) {
+        set_check(w, CS_PEEK, CK_FAIL, "peek failed (see log)");
+        skip_from(w, CS_PEEK + 1);
+        k2_fx2_close(f);
+        return;
+    }
+    k2_fx2_close(f);
+    store_peek(w, d);
+    if (memcmp(d, "K2SM", 4)) {
+        set_check(w, CS_PEEK, CK_FAIL, "no K2SM magic");
+        skip_from(w, CS_PEEK + 1);
+        return;
+    }
+    sm_log_block(w, d);
+    /* state 2: it reconnected; b3 DISCON and b1 RENUM of what it read back */
+    int handed = d[6] == 2 && (d[0x0A] & 0x0A) == 0x08 && !(d[0x0B] & 0x0A) && !(d[0x0C] & 0x0A);
+    if (d[4] != 1 || d[5] != 1 || !handed)
+        set_check(w, CS_PEEK, CK_FAIL, "boots %u state %u USBCS %02x %02x %02x", d[5], d[6], d[0x0A], d[0x0B], d[0x0C]);
+    else
+        set_check(w, CS_PEEK, CK_PASS, "0xA0 works; RENUM 0, %s speed", d[0x0C] & 0x80 ? "high" : "full");
+
+    /* 3. the peek restarted the image, so it hands back once more */
+    set_check(w, CS_AGAIN, CK_RUN, "waiting for it to come back");
+    f = wait_port(w, "SM", before, &own, -1, &again, &ms);
+    if (!f) {
+        set_check(w, CS_AGAIN, CK_FAIL, "nothing came back on the port");
+        skip_from(w, CS_AGAIN + 1);
+        return;
+    }
+    wlog(w, "SM: back again after %u ms as %04x:%04x bcdDevice 0x%04x, address %u", ms, again.vid, again.pid,
+         again.bcd_device, again.address);
+    if (again.vid != own.vid || again.pid != own.pid || again.bcd_device != own.bcd_device)
+        set_check(w, CS_AGAIN, CK_FAIL, "other IDs: %04x:%04x %x.%02x", again.vid, again.pid, again.bcd_device >> 8,
+                  again.bcd_device & 0xff);
+    else
+        set_check(w, CS_AGAIN, CK_PASS, "the same, after %u ms", ms);
+
+    /* 4. the rescue: NI's firmware from the backup of U101, into RAM, through that device */
+    int bcd = sm_backup(w, CS_BACKUP, &v8);
+    if (bcd < 0) {
+        set_check(w, CS_LOADV8, CK_SKIP, NULL);
+        set_check(w, CS_RUNS, CK_SKIP, NULL);
+        k2_fx2_close(f);
+        return;
+    }
+    nap(w, 500);
+    /* The live view has no device now (the chip's device is not 17cc:4712).
+     * Armed here, the watch sees that, and then the firmware's input. */
+    SDL_LockMutex(w->lock);
+    w->watch = 1;
+    w->watch_rescue = 1;
+    w->saw_lost = 0;
+    w->replug_check = CS_RUNS;
+    SDL_UnlockMutex(w->lock);
+    set_check(w, CS_LOADV8, CK_RUN, NULL);
+    wlog(w, "rescue: loading the backup's firmware into RAM through the chip's own device");
+    cb_ctx c2 = {w, -1, -1};
+    k2_fx2_cb cb2 = {cb_log, cb_progress, &c2};
+    k2_fx2_result r = k2_fx2_load(f, &v8, 1, &cb2);
+    k2_fx2_close(f);
+    if (r != K2_FX2_OK) {
+        SDL_LockMutex(w->lock);
+        w->watch = 0;
+        w->watch_rescue = 0;
+        if (r == K2_FX2_LEFT_HELD) {
+            w->st.dev = DEV_HELD;
+            w->held_known = 1;
+            w->held_bus = again.bus;
+            w->held_addr = again.address;
+            w->running = FW_TEST_NONE;
+        }
+        SDL_UnlockMutex(w->lock);
+        set_check(w, CS_LOADV8, CK_FAIL, r == K2_FX2_LEFT_HELD ? "8051 LEFT IN RESET" : r == K2_FX2_FAILED
+                                                                                         ? "pattern failed; RAM restored"
+                                                                                         : "hold failed; nothing changed");
+        set_check(w, CS_RUNS, CK_SKIP, NULL);
+        return;
+    }
+    set_check(w, CS_LOADV8, CK_PASS, "%u B, 16 KB read back same", v8.bytes);
+    SDL_LockMutex(w->lock);
+    SDL_strlcpy(w->st.dev_image, "v8 from the backup", sizeof w->st.dev_image);
+    w->st.inputs = 1;
+    w->running = FW_TEST_NONE;
+    SDL_UnlockMutex(w->lock);
+
+    /* 5. it must start as it does from U101: on the bus as 17cc:4712, the panel alive */
+    set_check(w, CS_RUNS, CK_RUN, "waiting for 17cc:4712");
+    f = wait_port(w, "rescue", before, &again, bcd, &stock, &ms);
+    if (!f) {
+        SDL_LockMutex(w->lock);
+        w->watch = 0;
+        w->watch_rescue = 0;
+        SDL_UnlockMutex(w->lock);
+        set_check(w, CS_RUNS, CK_FAIL, "not back as 17cc:4712 %x.%02x", (unsigned)bcd >> 8, (unsigned)bcd & 0xff);
+        return;
+    }
+    k2_fx2_close(f);
+    wlog(w, "rescue: the backup's firmware is on the bus after %u ms as 17cc:4712 bcdDevice 0x%04x, address %u. Press a "
+            "button on the KORE 2",
+         ms, stock.bcd_device, stock.address);
+    SDL_LockMutex(w->lock);
+    if (w->watch_rescue) /* not yet seen by the live view */
+        SDL_strlcpy(w->st.prompt, "The backup's firmware runs from RAM: press a button on the KORE 2", sizeof w->st.prompt);
+    SDL_UnlockMutex(w->lock);
+    if (get_check(w, CS_RUNS) == CK_RUN)
+        set_check(w, CS_RUNS, CK_RUN, "on the bus: press a button");
+    Uint64 end = SDL_GetTicks() + ASK_MS;
+    while (get_check(w, CS_RUNS) == CK_RUN && !quitting(w) && SDL_GetTicks() < end)
+        SDL_Delay(50);
+    SDL_LockMutex(w->lock);
+    int timed_out = w->watch_rescue;
+    if (timed_out) {
+        w->watch = 0;
+        w->watch_rescue = 0;
+    }
+    w->st.prompt[0] = 0;
+    SDL_UnlockMutex(w->lock);
+    if (timed_out && !quitting(w)) {
+        wlog(w, "rescue: no input from the backup's firmware within %u s", ASK_MS / 1000);
+        set_check(w, CS_RUNS, CK_FAIL, "on the bus, but no input");
+    }
+}
+
 /* ---- load ---- */
 
 static void load_and_check(fw_worker *w)
@@ -2542,6 +2858,9 @@ static void load_and_check(fw_worker *w)
                                      "Descriptors = the image's", "OS MIDI driver bound",     "Port 1 echo: note, SysEx",
                                      "Port 2 loop: note, SysEx",  "Port 2 loop: long SysEx",  "Peek: K2B1, DIN counters",
                                      "Restarts after the peek",   "Replug: stock is back"};
+    static const char *const sm[] = {"RAM write test (256 B)",  "Load + 16 KB verify",     "Chip's own USB device",
+                                     "Peek through it: K2SM",   "Chip's device, again",    "Backup file (u101-*.bin)",
+                                     "Load v8 from the backup", "v8 runs: press a button", "Replug: stock is back"};
     static const char *const plain[] = {"RAM write test (256 B)", "Load + 16 KB verify", "Replug: stock is back"};
     int ri = 0, li = 1, replug = 2; /* check indices of the RAM test, the load and the replug */
     int inputs = e->test == FW_TEST_M3 || e->test == FW_TEST_M4 || e->test == FW_TEST_M5 ||
@@ -2552,6 +2871,7 @@ static void load_and_check(fw_worker *w)
                                         : 3; /* for m3_checks */
     int clone = e->test == FW_TEST_M1 || e->test == FW_TEST_M2 || inputs;
     int fwb = e->test == FW_TEST_B0 || e->test == FW_TEST_B1; /* fw-B: no stock to compare with */
+    int safe = e->test == FW_TEST_SAFEMODE;
     int ep1 = e->test == FW_TEST_M2 || inputs; /* compares EP1 with stock */
     char title[sizeof w->st.title];
     snprintf(title, sizeof title, "%s: %s", e->name, fw_test_name(e->test));
@@ -2591,6 +2911,9 @@ static void load_and_check(fw_worker *w)
         ri = C4_RAMTEST;
         li = C4_LOAD;
         replug = C5_REPLUG;
+    } else if (safe) {
+        SET_CHECKS(w, title, sm);
+        replug = CS_REPLUG;
     } else if (e->test == FW_TEST_B0) {
         SET_CHECKS(w, title, b0);
         replug = CB0_REPLUG;
@@ -2623,11 +2946,11 @@ static void load_and_check(fw_worker *w)
         skip_from(w, 1);
         return;
     }
-    if (clone || fwb) {
+    if (clone || fwb || safe) {
         /* The reference must be stock: a clone still running would compare with
-         * itself. fw-B has no reference, but it is loaded through stock too:
-         * that is the path that was tested, and the replug check waits for
-         * stock to come back. */
+         * itself. fw-B and SM have no reference, but they are loaded through
+         * stock too: that is the path that was tested, and the replug check
+         * waits for stock to come back. */
         set_check(w, C1_STOCK, CK_RUN, NULL);
         if (is_clone_bcd(before.bcd_device) || is_fwb_bcd(before.bcd_device)) {
             wlog(w, "the device reports bcdDevice 0x%04x, a %s image; replug it so stock runs", before.bcd_device,
@@ -2713,6 +3036,10 @@ static void load_and_check(fw_worker *w)
             k2_fx2_close(f); /* it renumerates as 1209:0001 */
             f = NULL;
             fwb_checks(w, &before, (unsigned)bcd, &im, e->test == FW_TEST_B1);
+        } else if (safe) {
+            k2_fx2_close(f); /* it leaves the bus and comes back as the chip's own device */
+            f = NULL;
+            sm_checks(w, &before, &cb);
         }
         if (!w->m5_replug) {
             arm_replug(w, replug);
@@ -2777,6 +3104,8 @@ static void job_peek(fw_worker *w)
             ee_log_status(w, b);
         else if (!memcmp(b, "K2B", 3) && b[3] >= '0' && b[3] <= '9')
             fwb_log_block(w, b);
+        else if (!memcmp(b, "K2SM", 4))
+            sm_log_block(w, b);
         else if (running == FW_TEST_M0 || !memcmp(b, "K2M0", 4))
             wlog(w, "M0 layout: magic %s, boots %u, counter %lu", memcmp(b, "K2M0", 4) ? "MISSING" : "K2M0", b[4],
                  (unsigned long)le32(b + 8));
@@ -2838,6 +3167,13 @@ static int start(fw_worker *w, int job, const fw_entry *e)
     return 0;
 }
 
+void fw_set_backup(fw_worker *w, const char *path)
+{
+    SDL_LockMutex(w->lock);
+    SDL_strlcpy(w->backup, path ? path : "", sizeof w->backup);
+    SDL_UnlockMutex(w->lock);
+}
+
 void fw_set_source(fw_worker *w, source *s)
 {
     if (w)
@@ -2856,7 +3192,7 @@ void fw_get(fw_worker *w, fw_status *out)
 
 void fw_observe_source(fw_worker *w, const fw_seen *s)
 {
-    int pass = -1, ctl = -1, ctl_state = CK_RUN, ctl_mask = 0;
+    int pass = -1, rescue = -1, ctl = -1, ctl_state = CK_RUN, ctl_mask = 0;
     int ans = -1, ans_state = CK_RUN, ans_next = -1;
     int stock = s->live && s->bcd && !is_clone_bcd(s->bcd);
     SDL_LockMutex(w->lock);
@@ -2923,6 +3259,11 @@ void fw_observe_source(fw_worker *w, const fw_seen *s)
              * an image that reports it (M3 on) does not count. */
             w->saw_lost = 1;
             w->base_events = s->events;
+        } else if (stock && w->saw_lost && s->events > w->base_events && w->watch_rescue) {
+            w->watch = 0;
+            w->watch_rescue = 0;
+            w->st.prompt[0] = 0;
+            rescue = w->replug_check;
         } else if (stock && w->saw_lost && s->events > w->base_events) {
             w->watch = 0;
             w->st.dev = DEV_AS_PLUGGED;
@@ -2965,6 +3306,12 @@ void fw_observe_source(fw_worker *w, const fw_seen *s)
             missing_note("do:", ctl_mask, 0, note, sizeof note);
             set_check(w, ctl, CK_RUN, "%s", note);
         }
+    }
+    if (rescue >= 0) {
+        set_check(w, rescue, CK_PASS, "v8 runs from RAM: inputs arrive");
+        wlog(w, "rescue: the firmware loaded from the backup reports input as bcdDevice 0x%04x: the chip's own device took "
+                "the load, and the panel works",
+             s->bcd);
     }
     if (pass >= 0) {
         set_check(w, pass, CK_PASS, "inputs arrive again");

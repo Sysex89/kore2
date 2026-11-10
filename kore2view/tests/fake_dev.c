@@ -48,6 +48,10 @@ void b1_pass(void); /* midi/b1/b1.c's main loop, one pass */
 #include "eedump.h" /* the clone is fw/eedump: the U101 dumper, no USB code */
 #define EE_IMAGE_ID "KORE2-FW-A EEDUMP U101 read"
 #endif
+#ifdef SAFEMODE
+#include "safemode.h" /* the clone is fw/safemode: it hands EP0 back to the core */
+#define SM_IMAGE_ID "KORE2-FW-A SM safe-mode test"
+#endif
 
 /* ---- the two firmware copies ---- */
 
@@ -130,6 +134,12 @@ static void clone_boot(void)
 static void clone_pass(void) {}
 
 static const fw_ops clone_fw = {"eedump", 0, clone_boot, clone_pass, NULL, NULL, NULL};
+#elif defined(SAFEMODE)
+/* the clone: safemode.c's main. It has no variables of its own to clear. */
+static void clone_boot(void) { safemode_run(); }
+static void clone_pass(void) { safemode_idle(); }
+
+static const fw_ops clone_fw = {"safemode", 0, clone_boot, clone_pass, NULL, NULL, NULL};
 #elif defined(FWB)
 /* the clone: fw-B. b0.c's main is cut into its start and one pass here; b1.c
  * gives its own pass (b1_pass), the one its image runs. */
@@ -388,6 +398,11 @@ static void u101_fill(void)
     static const uint8_t serial[] = {0x18, 0x03, 'S', 0, 'N', 0, '-', 0, 'f', 0, 'a', 0, 'k', 0, 'e', 0,
                                      '0',  0,   '0', 0, '0', 0, '0', 0};
     memcpy(u101 + 8 + 4 + 0x252, serial, sizeof serial); /* where v8's RAM dump has it */
+    /* v8's device descriptor where v8 keeps it, so that this image, loaded
+     * into RAM from a backup file, is the stock firmware to image_in_ram() */
+    static const uint8_t v8_device[18] = {0x12, 0x01, 0x00, 0x02, 0xff, 0xff, 0xff, 0x40, 0xcc,
+                                          0x17, 0x12, 0x47, 0x08, 0x00, 0x01, 0x02, 0x05, 0x01};
+    memcpy(u101 + 8 + 4 + 0x166, v8_device, sizeof v8_device);
     static const uint8_t cpucs[5] = {0x80, 0x01, 0xE6, 0x00, 0x00};
     memcpy(u101 + off, cpucs, 5);
 }
@@ -591,10 +606,54 @@ static void kernel(void)
 
 /* ---- the core ---- */
 
+/* The device the core presents by itself while RENUM is 0. Its IDs are the
+ * boot EEPROM header's when U101 holds a C2 image (the TRM's account; this
+ * fake's header has 0000:0000, as the unit's), or Cypress's own, which is
+ * what core_cypress selects, since nobody has seen the unit do either. It has
+ * no strings. Bytes moved, or FDEV_E_PIPE for what it stalls. */
+static int core_cypress;
+
+static int core_request(uint8_t type, uint8_t req, uint16_t value, uint8_t *data, uint16_t len)
+{
+    uint8_t d[18] = {18, 1, 0x00, 0x02, 0xFF, 0xFF, 0xFF, 64, 0xB4, 0x04, 0x13, 0x86, 0x01, 0xA0, 0, 0, 0, 1};
+    static const uint8_t cfg[18] = {9, 2, 18, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0};
+    static const uint8_t qual[10] = {10, 6, 0x00, 0x02, 0xFF, 0xFF, 0xFF, 64, 1, 0};
+    uint8_t out[18];
+    int n = -1;
+    if (!core_cypress && u101[0] == 0xC2)
+        memcpy(d + 8, u101 + 1, 6);
+    if (type == 0x80 && req == 6) {
+        if (value >> 8 == 1)
+            memcpy(out, d, n = 18);
+        else if (value >> 8 == 2 || value >> 8 == 7) {
+            memcpy(out, cfg, n = 18);
+            out[1] = (uint8_t)(value >> 8);
+        } else if (value >> 8 == 6)
+            memcpy(out, qual, n = 10);
+    } else if (type == 0x80 && req == 8)
+        out[0] = 1, n = 1;
+    else if ((type & 0x80) && req == 0)
+        out[0] = out[1] = 0, n = 2;
+    else if (!(type & 0x80) && (req == 9 || req == 11))
+        return 0;
+    if (n < 0)
+        return FDEV_E_PIPE;
+    if (n > len)
+        n = len;
+    memcpy(data, out, (size_t)n);
+    return n;
+}
+
+/* A release of the 8051 (CPUCS) restarts it and nothing else: the USB core
+ * keeps RENUM, as the firmware before left it. Everything else here starts
+ * over, which is more than the chip does but no firmware in this model
+ * depends on a leftover. */
 static void reset_core(void)
 {
+    uint8_t renum = USBCS & USBCS_RENUM;
     memset(fx2_sfr, 0, sizeof fx2_sfr);
     memset(fx2_xdata + 0xE000, 0, 0x2000);
+    USBCS = renum;
     IOA = 0x03; /* INT0# and INT1# idle high */
     EP1OUTBC = UNTOUCHED;
     EP1INBC = UNTOUCHED;
@@ -612,6 +671,17 @@ static void reset_core(void)
 /* What the RAM holds, by the device descriptor in it (bcdDevice). */
 static const fw_ops *image_in_ram(void)
 {
+    /* The two images with no descriptor are known by their id strings, and
+     * come first: the dumper's buffer holds a copy of U101, device descriptor
+     * and all, which is data there and not the firmware that runs. */
+#ifdef EEDUMP
+    if (memmem(fx2_xdata, 0x4000, EE_IMAGE_ID, strlen(EE_IMAGE_ID)))
+        return &clone_fw;
+#endif
+#ifdef SAFEMODE
+    if (memmem(fx2_xdata, 0x4000, SM_IMAGE_ID, strlen(SM_IMAGE_ID)))
+        return &clone_fw;
+#endif
     static const uint8_t head[12] = {0x12, 0x01, 0x00, 0x02, 0xff, 0xff, 0xff, 0x40, 0xcc, 0x17, 0x12, 0x47};
     for (int a = 0; a + 14 <= 0x4000; a++)
         if (!memcmp(fx2_xdata + a, head, sizeof head)) {
@@ -637,10 +707,6 @@ static const fw_ops *image_in_ram(void)
             return NULL;
         }
 #endif
-#ifdef EEDUMP
-    if (memmem(fx2_xdata, 0x4000, EE_IMAGE_ID, strlen(EE_IMAGE_ID)))
-        return &clone_fw; /* the dumper has no descriptor: it is known by its id string */
-#endif
     say("RAM holds no KORE 2 device descriptor; the device stays silent");
     return NULL;
 }
@@ -652,6 +718,7 @@ static void power_on(void)
                                           0x17, 0x12, 0x47, 0x08, 0x00, 0x01, 0x02, 0x05, 0x01};
     memset(fx2_xdata, 0, 0x4000);
     memcpy(fx2_xdata + 0x166, v8_device, sizeof v8_device); /* where v8 keeps it (FIRMWARE_NOTES 4.1) */
+    USBCS = USBCS_RENUM; /* a C2 boot hands EP0 to the firmware it loaded */
     plugged = 1;
     replug_at = 0;
     held = 0;
@@ -870,6 +937,8 @@ static int control_locked(unsigned g, uint8_t type, uint8_t req, uint16_t value,
         return core_a0(type, value, data, len);
     if (req == 5 && type == 0) /* SET_ADDRESS: the core's */
         return 0;
+    if (!(USBCS & USBCS_RENUM)) /* no firmware answers for it: the core's own device does */
+        return core_request(type, req, value, data, len);
     long long end = deadline(timeout_ms);
     while (ep0_busy && alive(g) && now_ns() < end)
         wait_until(end);
@@ -1133,6 +1202,15 @@ int fdev_kdriver_attach(unsigned g, int iface, int midi_free)
 unsigned fdev_kdriver_took(void) { return 0; }
 void fdev_no_class_driver(void) {}
 #endif
+
+void fdev_u101(uint8_t out[0x2000])
+{
+    pthread_mutex_lock(&mu);
+    memcpy(out, u101, sizeof u101);
+    pthread_mutex_unlock(&mu);
+}
+
+void fdev_core_cypress_ids(void) { core_cypress = 1; }
 
 /* ---- the person's side ---- */
 

@@ -3,8 +3,10 @@
  * Shared by tools/kore2_load (command line) and kore2view (GUI), so both follow
  * exactly the same rules. docs/FIRMWARE_NOTES.md section 10 has the background.
  *
- * Two parts:
+ * Three parts:
  *   kore2_ihex.c  Intel HEX parsing into a 16 KB RAM image. Pure, no USB.
+ *   kore2_c2.c    The same from an FX2 "C2" boot image, which is what the boot
+ *                 EEPROM U101 holds and the bench's backup file is. Pure.
  *   kore2_fx2.c   0xA0 vendor requests (libusb). Needs no interface claim, so it
  *                 works while snd-usb-caiaq or libkore2's own handle is attached.
  *
@@ -53,6 +55,24 @@ int k2_ihex_load(const char *path, k2_image *im, char *err, size_t errlen);
 /* Find a NUL-terminated string in the image (e.g. a firmware id); 1 if present. */
 int k2_image_has(const k2_image *im, const char *s);
 
+/* ---- FX2 boot image (kore2_c2.c, pure) ---- */
+
+typedef struct {
+    uint16_t vid, pid, did; /* the header's IDs: used by the core only when no firmware answers for it */
+    uint8_t config;         /* the header's config byte: b0 400 kHz I2C, b6 DISCON */
+    unsigned records;       /* data records; the last one, which starts the 8051, is not counted */
+    unsigned end;           /* the offset just past that last record */
+} k2_c2_info;
+
+/* Parses a C2 boot image into the RAM image the chip's own boot loader would
+ * make of it: an 8-byte header (C2, VID, PID, DID, config), then records of a
+ * 16-bit length and a 16-bit address (both MSB first) and the data, the last
+ * with bit 15 of its length set and writing 00 to CPUCS (0xE600) to start the
+ * 8051. Every other record must lie in RAM, and no address may be loaded
+ * twice. Bytes after the last record are ignored (an EEPROM dump is 0xFF
+ * there). Returns 0, or -1 with a reason in err. */
+int k2_c2_parse(const uint8_t *ee, size_t len, k2_image *im, k2_c2_info *info, char *err, size_t errlen);
+
 /* ---- RAM access over 0xA0 (kore2_fx2.c, libusb) ---- */
 
 typedef struct k2_fx2 k2_fx2;
@@ -66,8 +86,11 @@ typedef struct {
 
 typedef struct {
     uint16_t bcd_device;
-    uint8_t bus, address; /* change on every replug */
+    uint8_t bus, address; /* the address changes on every replug and renumeration */
     uint16_t vid, pid;    /* 17cc:4712, or 1209:0001 for fw-B */
+    uint8_t dev_class;    /* bDeviceClass: ff for stock, fw-A and the FX2's own device, 00 for fw-B */
+    uint8_t port[7];      /* the USB port it is plugged into, hub by hub from the root */
+    uint8_t port_n;       /* how many of port[] count; 0 if the OS does not say */
 } k2_fx2_info;
 
 /* Opens the KORE 2 without claiming anything: 17cc:4712 (stock and fw-A), or
@@ -76,6 +99,15 @@ typedef struct {
  * answered by the FX2 core whatever runs, so peeks and loads work on both.
  * NULL with a reason in *err. */
 k2_fx2 *k2_fx2_open(k2_fx2_info *info, const char **err);
+/* Opens whatever device is on the USB port `where` names (the bus and port
+ * path an earlier k2_fx2_open gave for the KORE 2), whatever its IDs, if its
+ * device class is vendor-specific (ff). This is for the FX2's own built-in
+ * device, which the KORE 2 is while no firmware answers for it (fw/safemode
+ * hands EP0 back to the core; a unit with no valid boot EEPROM starts that
+ * way): its IDs are the chip's or the EEPROM header's, not ours, so the port
+ * is what says it is the same hardware. It answers 0xA0 as every state of the
+ * chip does. NULL with a reason in *err, also when where has no port path. */
+k2_fx2 *k2_fx2_open_port(const k2_fx2_info *where, k2_fx2_info *info, const char **err);
 void k2_fx2_close(k2_fx2 *f);
 
 typedef enum {

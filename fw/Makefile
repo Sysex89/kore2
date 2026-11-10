@@ -54,10 +54,24 @@ COMMON5_H = $(COMMON4_H) common/lcd.h common/gfx.h common/splash.h
 COMMON6 = $(COMMON5) common/midi.c
 COMMON6_H = $(COMMON5_H) common/midi.h
 
-all: build/m0.ihx build/m1.ihx build/m2.ihx build/m3.ihx build/m4.ihx build/m5.ihx build/m6.ihx build/eedump.ihx
+all: build/m0.ihx build/m1.ihx build/m2.ihx build/m3.ihx build/m4.ihx build/m5.ihx build/m6.ihx build/eedump.ihx build/safemode.ihx
 
-build build/m1 build/m2 build/m3 build/m4 build/m5 build/m6 build/eedump build/splash:
+build build/m1 build/m2 build/m3 build/m4 build/m5 build/m6 build/eedump build/safemode build/splash:
 	mkdir -p $@
+
+# SM, the safe-mode test (safemode/): no USB code of its own; it clears RENUM
+# and reconnects, so the FX2 core enumerates by itself. Only delay.c beside it.
+SM_SRC = safemode/safemode.c common/delay.c
+SM_H = safemode/safemode.h common/fx2regs.h common/usb.h
+SM_REL = build/safemode/safemode.rel build/safemode/delay.rel
+build/safemode/%.rel: safemode/%.c $(SM_H) | build/safemode
+	$(SDCC) $(SDFLAGS) -Icommon -c -o $@ $<
+build/safemode/%.rel: common/%.c $(SM_H) | build/safemode
+	$(SDCC) $(SDFLAGS) -Icommon -c -o $@ $<
+build/safemode.ihx: $(SM_REL)
+	$(SDCC) $(SDFLAGS) -o build/safemode/safemode.ihx $(SM_REL)
+	$(call no_p2_segments,build/safemode/safemode.map)
+	cp build/safemode/safemode.ihx $@
 
 # EE, the U101 dumper (eedump/): no USB, like M0; the I2C driver with the
 # EEPROM read (FWA_EEPROM) and delay.c. Code below 0x1000, the 8 KB buffer at
@@ -180,7 +194,12 @@ build/test_midi: tests/test_midi.c common/midi.c common/ep1.c $(COMMON6_H) | bui
 build/test_eedump: tests/test_eedump.c eedump/eedump.c common/i2c.c eedump/eedump.h common/i2c.h common/fx2regs.h | build
 	$(CC) $(CFLAGS) -DFX2_HOST_TEST -DFWA_EEPROM -Icommon -Ieedump -o $@ tests/test_eedump.c eedump/eedump.c common/i2c.c
 
-test: build/test_usb build/test_ep1 build/test_inputs build/test_outputs build/test_lcd build/test_midi build/test_eedump
+# SM: safemode.c against the mock registers: the order of its two USBCS
+# writes around the wait, and that it writes no other register.
+build/test_safemode: tests/test_safemode.c safemode/safemode.c safemode/safemode.h common/fx2regs.h common/usb.h | build
+	$(CC) $(CFLAGS) -DFX2_HOST_TEST -Icommon -Isafemode -o $@ tests/test_safemode.c safemode/safemode.c
+
+test: build/test_usb build/test_ep1 build/test_inputs build/test_outputs build/test_lcd build/test_midi build/test_eedump build/test_safemode
 	./build/test_usb
 	./build/test_ep1
 	./build/test_inputs
@@ -188,6 +207,7 @@ test: build/test_usb build/test_ep1 build/test_inputs build/test_outputs build/t
 	./build/test_lcd
 	./build/test_midi
 	./build/test_eedump
+	./build/test_safemode
 
 # The splash's scenes as pictures (PGM, 4x scale), rendered by the host build
 # through the controller model: build/splash/scene<s>-<frame>.pgm.
@@ -195,8 +215,9 @@ splash: build/test_lcd | build/splash
 	./build/test_lcd --render build/splash
 
 # The real images in SDCC's 8051 simulator (needs s51 from the sdcc package).
-sim: build/m1.ihx build/m2.ihx build/m3.ihx build/m4.ihx build/m5.ihx build/m6.ihx build/eedump.ihx
+sim: build/m1.ihx build/m2.ihx build/m3.ihx build/m4.ihx build/m5.ihx build/m6.ihx build/eedump.ihx build/safemode.ihx
 	python3 -I tests/sim_eedump.py build/eedump.ihx build/eedump
+	python3 -I tests/sim_safemode.py build/safemode.ihx build/safemode
 	python3 -I tests/sim_m1.py build/m1.ihx build/m1/m1.rst
 	python3 -I tests/sim_m2.py build/m2.ihx build/m2/m2.rst
 	python3 -I tests/sim_m3.py build/m3.ihx build/m3
@@ -211,4 +232,8 @@ clean:
 sim-eedump: build/eedump.ihx
 	python3 -I tests/sim_eedump.py build/eedump.ihx build/eedump
 
-.PHONY: all clean test sim sim-eedump splash
+# SM alone
+sim-safemode: build/safemode.ihx
+	python3 -I tests/sim_safemode.py build/safemode.ihx build/safemode
+
+.PHONY: all clean test sim sim-eedump sim-safemode splash

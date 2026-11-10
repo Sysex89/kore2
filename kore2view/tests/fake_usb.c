@@ -1,8 +1,10 @@
 /*
  * A fake libusb-1.0: exactly the calls libkore2 and kore2view make, answered
  * by the fake KORE 2 (fake_dev.h) instead of a USB bus. Linked in place of
- * -lusb-1.0. One device at most: 17cc:4712 (stock, fw-A), or 1209:0001 while
- * it runs fw-B, by the device descriptor it enumerated with.
+ * -lusb-1.0. One device at most: 17cc:4712 (stock, fw-A), 1209:0001 while
+ * it runs fw-B, or the FX2 core's own device while no firmware answers for it
+ * (fw/safemode), by the device descriptor it enumerated with. It always sits
+ * on the same port: bus 2, port 3.
  */
 #include "fake_dev.h"
 #include <libusb-1.0/libusb.h>
@@ -70,6 +72,53 @@ libusb_device_handle *LIBUSB_CALL libusb_open_device_with_vid_pid(libusb_context
         return NULL;
     }
     return h;
+}
+
+/* The device list: the one device, if it is on the bus, whatever its IDs. */
+ssize_t LIBUSB_CALL libusb_get_device_list(libusb_context *ctx, libusb_device ***list)
+{
+    (void)ctx;
+    libusb_device **l = calloc(2, sizeof *l);
+    if (!l)
+        return LIBUSB_ERROR_NO_MEM;
+    unsigned g = fdev_attach();
+    if (g && (l[0] = calloc(1, sizeof **l))) {
+        l[0]->gen = g;
+        fdev_info(g, l[0]->desc, &l[0]->bus, &l[0]->addr);
+    }
+    *list = l;
+    return l[0] ? 1 : 0;
+}
+
+void LIBUSB_CALL libusb_free_device_list(libusb_device **list, int unref_devices)
+{
+    (void)unref_devices; /* a handle keeps its own copy of the device */
+    if (!list)
+        return;
+    for (int i = 0; list[i]; i++)
+        free(list[i]);
+    free(list);
+}
+
+int LIBUSB_CALL libusb_get_port_numbers(libusb_device *dev, uint8_t *ports, int len)
+{
+    (void)dev;
+    if (len < 1)
+        return LIBUSB_ERROR_OVERFLOW;
+    ports[0] = 3;
+    return 1;
+}
+
+int LIBUSB_CALL libusb_open(libusb_device *dev, libusb_device_handle **out)
+{
+    if (!fdev_alive(dev->gen))
+        return LIBUSB_ERROR_NO_DEVICE;
+    libusb_device_handle *h = calloc(1, sizeof *h);
+    if (!h)
+        return LIBUSB_ERROR_NO_MEM;
+    h->dev = *dev;
+    *out = h;
+    return 0;
 }
 
 void LIBUSB_CALL libusb_close(libusb_device_handle *h)

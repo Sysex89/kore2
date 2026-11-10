@@ -12,9 +12,17 @@
  *     --no-cable  no cable from MIDI OUT to MIDI IN (M6's loop is skipped)
  *     --stop      answer STOP to every question (those checks must fail)
  *     --no-driver fw-B only: the OS has no MIDI class driver (that check must fail)
+ *     --cypress-ids SM only: the chip's own device shows 04b4:8613, not the EEPROM header's IDs
+ *     --no-backup   SM only: no backup file to load from (the rescue checks are skipped)
  *
  * Exit 0 if every check ends as expected: PASS, except the loop without the
  * cable (SKIP) and the questions with --stop (FAIL).
+ *
+ * Built with SAFEMODE (bench_sm) the image is fw/build/safemode.ihx. The
+ * bench program writes the fake's U101 to a file first, as the EE image's
+ * check would have saved it, and gives that to the worker as the backup; the
+ * person presses a button when the firmware loaded from it runs, and replugs
+ * at the end.
  *
  * Built with FWB (bench_b<N>) the image is fw-B's midi/build/b<N>.ihx: the
  * person only replugs, the fake's class driver binds to the device, and at
@@ -178,6 +186,16 @@ static void person_step(person *p, const fw_status *st, source *src)
             press(0, yes && !p->stop ? IO_PLAY : IO_STOP);
             p->step = 1;
         }
+    } else if (!strncmp(p->prompt, "The backup's firmware runs from RAM", 35)) {
+        /* SM: stock's firmware was loaded from the backup; press once the live view has it */
+        if (source_bcd(src) != 0x0008)
+            p->since = now;
+        else if (age >= 400 + 2000 * (Uint64)p->step) {
+            if (!p->step)
+                say(p, "the backup's firmware runs: a button");
+            press(0, IO_ANY);
+            p->step++;
+        }
     } else if (!strncmp(p->prompt, "On the KORE 2: press a button", 29)) {
         /* In M3 this comes straight after the peek, which restarts the clone:
          * wait until the live view has it again, and try again every 3 s for
@@ -214,8 +232,11 @@ static void person_step(person *p, const fw_status *st, source *src)
 
 /* ---- main ---- */
 
-static int expected(const char *name, int cable, int stop, int no_driver)
+static int expected(const char *name, int cable, int stop, int no_driver, int no_backup)
 {
+    if (no_backup && (!strncmp(name, "Backup file", 11) || !strcmp(name, "Load v8 from the backup") ||
+                      !strncmp(name, "v8 runs", 7)))
+        return CK_SKIP;
     if (no_driver && !strcmp(name, "OS MIDI driver bound"))
         return CK_FAIL;
     if (!cable && (!strcmp(name, "MIDI loop: OUT -> IN") || !strncmp(name, "Port 2 loop", 11)))
@@ -233,7 +254,7 @@ int main(int argc, char **argv)
 #else
     const char *dir = "../fw/build", *log = NULL;
 #endif
-    int cable = 1, no_driver = 0;
+    int cable = 1, no_driver = 0, no_backup = 0, cypress = 0;
     person p = {0};
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--no-cable"))
@@ -242,18 +263,26 @@ int main(int argc, char **argv)
             p.stop = 1;
         else if (!strcmp(argv[i], "--no-driver"))
             no_driver = 1;
+        else if (!strcmp(argv[i], "--no-backup"))
+            no_backup = 1;
+        else if (!strcmp(argv[i], "--cypress-ids"))
+            cypress = 1;
         else if (!strcmp(argv[i], "--fw-dir") && i + 1 < argc)
             dir = argv[++i];
         else if (!strcmp(argv[i], "--log") && i + 1 < argc)
             log = argv[++i];
         else {
-            fprintf(stderr, "usage: %s [--no-cable] [--stop] [--no-driver] [--fw-dir DIR] [--log FILE]\n", argv[0]);
+            fprintf(stderr, "usage: %s [--no-cable] [--stop] [--no-driver] [--cypress-ids] [--no-backup] [--fw-dir DIR] "
+                            "[--log FILE]\n",
+                    argv[0]);
             return 2;
         }
     }
     char image[16], logpath[600];
 #ifdef EEDUMP
     snprintf(image, sizeof image, "eedump.ihx");
+#elif defined(SAFEMODE)
+    snprintf(image, sizeof image, "safemode.ihx");
 #elif defined(FWB)
     snprintf(image, sizeof image, "b%d.ihx", FWB);
 #else
@@ -274,6 +303,8 @@ int main(int argc, char **argv)
 
     if (no_driver)
         fdev_no_class_driver();
+    if (cypress)
+        fdev_core_cypress_ids();
     fdev_start(cable);
     layout_init();
     static ui_state ui;
@@ -281,6 +312,33 @@ int main(int argc, char **argv)
     source *src = source_start_live(1);
     fw_worker *fw = fw_create();
     fw_set_source(fw, src);
+#ifdef SAFEMODE
+    {
+        /* The backups the rescue chooses from, in a directory of this run's
+         * own: the fake's U101 as the EE image's check saves it, under the
+         * newest name, and an older file that is no boot image, which a wrong
+         * choice would trip over. With --no-backup the directory is empty. */
+        static uint8_t u101[0x2000];
+        char dir[700], path[800];
+        snprintf(dir, sizeof dir, "%s.backups", logpath);
+        SDL_CreateDirectory(dir);
+        static const char *const name[2] = {"u101-20261108-230550.bin", "u101-20261101-120000.bin"};
+        fdev_u101(u101);
+        for (int i = 0; i < 2; i++) {
+            snprintf(path, sizeof path, "%s/%s", dir, name[i]);
+            SDL_RemovePath(path);
+            FILE *bf = no_backup ? NULL : fopen(path, "wb");
+            if (bf) {
+                if (i == 0)
+                    fwrite(u101, 1, sizeof u101, bf);
+                else
+                    fputs("not a boot image", bf);
+                fclose(bf);
+            }
+        }
+        fw_set_backup(fw, dir);
+    }
+#endif
     for (int i = 0; i < 100 && source_bcd(src) != 0x0008; i++) /* stock's start takes 1.5 s off the bus */
         SDL_Delay(50);
     if (source_bcd(src) != 0x0008) {
@@ -324,7 +382,7 @@ int main(int argc, char **argv)
     printf("\nchecks: %s\n", st.title);
     static const char *const tag[] = {"[    ]", "[ .. ]", "[PASS]", "[FAIL]", "[skip]"};
     for (int i = 0; i < st.n_check; i++) {
-        int want = expected(st.check[i].name, cable, p.stop, no_driver), ok = (int)st.check[i].st == want;
+        int want = expected(st.check[i].name, cable, p.stop, no_driver, no_backup), ok = (int)st.check[i].st == want;
         bad += !ok;
         printf("  %s %-26s %-48s%s\n", tag[st.check[i].st], st.check[i].name, st.check[i].note,
                ok ? "" : want == CK_PASS ? "  <- expected PASS" : want == CK_SKIP ? "  <- expected skip" : "  <- expected FAIL");

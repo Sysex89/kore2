@@ -12,6 +12,8 @@ Layout: `common/` is shared by the images from M1 on (registers, USB/EP0, descri
 
 One rule for every image, found on 2026-11-07: **no initialised `__xdata` or `__pdata` variables** (set them in code). SDCC's startup copies initial values through P2 and `MOVX @Ri`, and the FX2 has no P2: SFR `0xA0` is IOC and `MOVX @Ri` addresses through MPAGE, so the copy writes Port C and page 0 of the code instead. The Makefile fails a link whose map has a non-empty `XINIT` or `PSEG` (`docs/FIRMWARE_NOTES.md` 10.19).
 
+`safemode/` is the second tool image: it hands USB back to the FX2 core, so the chip presents its own built-in device, and the bench then loads NI's firmware from the U101 backup into RAM through that device. It is the test of the "safe mode" idea and a rescue rehearsed with no write (MILESTONES.md "SM"; `make -C fw sim-safemode` runs it alone in ucsim).
+
 Detail, acceptance tests, risks and open decisions for each milestone: [`MILESTONES.md`](MILESTONES.md).
 
 | Milestone | Content | Status |
@@ -24,6 +26,7 @@ Detail, acceptance tests, risks and open decisions for each milestone: [`MILESTO
 | M5 | LCD: stock's reset and cmd `08` on Port D / PC0..PC4, plus fw-A's own splash until the host's first `08` (`m5/m5.c`, `common/lcd.c`, `common/gfx.c`, `common/splash.c`) | passed on the tester's unit (2026-11-07, notes 10.20), after a startup fix (notes 10.19); the first build did not come back after the load (2026-11-06, notes 10.18). Since then the splash draws in slices of about 1 ms (MILESTONES M5), not yet on the unit |
 | M6 | MIDI: UART0 at 31,250 baud, MIDI in as report `06`, cmds `06`/`07` (`m6/m6.c`, `common/midi.c`) | passed on the tester's unit (2026-11-07, notes 10.22), MIDI looped through a cable |
 | EE | Reads U101, the boot EEPROM, into RAM for the bench to peek; no USB code (`eedump/eedump.c`, `common/i2c.c` with `FWA_EEPROM`). Reads only: no write routine is linked | ran on the tester's unit (2026-11-08, notes 10.24): U101 is an 8 KB part at `0x51`, read twice identically with 0 errors; the bench's header check was too strict (fixed in kore2view, the image is unchanged) |
+| SM | Hands EP0 back to the FX2 core (RENUM = 0) and reconnects, so the chip presents its own device; the bench finds it by its USB port, peeks through it, and loads NI's v8 from the U101 backup into RAM through it (`safemode/safemode.c`). Writes CPUCS and USBCS only | built and tested offline (2026-11-10); not yet on the unit |
 
 ### Tested images
 
@@ -70,6 +73,10 @@ M0 touches no port and no peripheral. SDCC's startup code contains a write to SF
 ## M5 run order (on the unit)
 
 `kore2view --detach`, pick `m5.ihx`, LOAD twice, hands off. As M4, plus `08 00 00` sent to stock and to the clone. At each start the clone plays the light sweep, then lights the display's backlight and shows its splash (animated scenes and messages); the bench's `08 00 00` ends the splash, and the peek's restart starts it again. After the LED walk and its answer, the bench lights the backlight and asks whether the splash shows (PLAY or STOP), then sends NI's LCD init and a test picture, draws the same picture on screen, and asks whether they match. Then the controls and the replug. The exact bytes written are listed in MILESTONES.md M5. By hand: `kore2_load load build/m5.ihx --yes-load-ram` (watch the sweep, then the splash; under `snd-usb-caiaq` it keeps playing), `kore2_load peek 0x3e00 292`, replug.
+
+## SM run order (on the unit)
+
+`kore2view --detach`, pick `safemode.ihx`, LOAD twice, hands off until the bench asks. The panel goes dark. The bench waits for the chip's own device on the same USB port, peeks through it (which restarts the image, so it comes back once more), reads the newest `u101-*.bin` next to the app (the backup `eedump.ihx` saved; `--backup FILE` names another), loads the firmware in it into RAM, and asks for a button press once that firmware is on the bus as `17cc:4712`: the panel should behave as after a plug-in, startup lights and all. Then the replug. MILESTONES.md "SM" has what each check means.
 
 ## EE run order (on the unit)
 

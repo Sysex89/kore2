@@ -92,6 +92,32 @@ bench-ee: build/bench_ee
 	@./build/bench_ee --log build/bench-ee.log > build/bench-ee.out 2>&1; rc=$$?; \
 		sed -n '/^checks:/,$$p' build/bench-ee.out; exit $$rc
 
+# SM, the safe-mode test (fw/safemode): the clone hands EP0 back to the fake's
+# core, which then presents its own device; the bench finds it by its port,
+# and loads the stock copy back from a backup file the bench program writes
+# from the fake's U101.
+SMD := ../fw/safemode
+build/fake/cloneSM.o: $(SMD)/safemode.c $(SMD)/safemode.h $(FWC_H)
+	mkdir -p build/fake
+	$(CC) $(FAKE_FLAGS) -I$(SMD) -c -o $@ $(SMD)/safemode.c
+
+build/bench_sm: $(BENCH_SRC) $(HDR) $(FAKE_DEPS) $(SMD)/safemode.h build/fake/cloneSM.o build/fake/stock.o ../libkore2/libkore2.a
+	$(CC) $(FAKE_FLAGS) -DSAFEMODE -DMILESTONE=0 -DFWA_BCD=0 -I$(SMD) -I../libkore2/include -c -o build/fake/fake_devSM.o tests/fake_dev.c
+	$(CC) $(CFLAGS) -DSAFEMODE -DMILESTONE=0 -o $@ $(BENCH_SRC) build/fake/fake_devSM.o build/fake/cloneSM.o \
+		build/fake/stock.o ../libkore2/libkore2.a $(shell pkg-config --libs sdl3) -lpthread -lm
+
+bench-sm: build/bench_sm
+	@./build/bench_sm --log build/bench-sm.log > build/bench-sm.out 2>&1; rc=$$?; \
+		sed -n '/^checks:/,$$p' build/bench-sm.out; exit $$rc
+# The core presenting Cypress's IDs instead of the EEPROM header's: the bench must not care which.
+bench-sm-cypress: build/bench_sm
+	@./build/bench_sm --cypress-ids --log build/bench-sm-cypress.log > build/bench-sm-cypress.out 2>&1; rc=$$?; \
+		sed -n '/^checks:/,$$p' build/bench-sm-cypress.out; exit $$rc
+# No backup file: the three rescue checks must be skipped, the rest pass.
+bench-sm-nobackup: build/bench_sm
+	@./build/bench_sm --no-backup --log build/bench-sm-nobackup.log > build/bench-sm-nobackup.out 2>&1; rc=$$?; \
+		sed -n '/^checks:/,$$p' build/bench-sm-nobackup.out; exit $$rc
+
 # fw-B (midi/): no stock-clone pairing either. The clone is midi/common under
 # gcc at milestone B<N> (B1 with midi/b1/b1.c's own main-loop pass), a USB-MIDI
 # device on 1209:0001 that the fake's class driver binds to; stock is the same
@@ -149,11 +175,12 @@ fw-images: FORCE
 # Every run; a minute or two of real time each, so run them side by side: make -j8 bench
 bench: fw-images midi-images
 	$(MAKE) $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable bench-ee \
-		$(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b0-nodriver
+		$(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b0-nodriver bench-sm bench-sm-cypress bench-sm-nobackup
 
 clean:
-	rm -f kore2view build/bench_m? build/bench_b? build/bench_ee build/bench-m* build/bench-b* build/bench-ee* \
+	rm -f kore2view build/bench_m? build/bench_b? build/bench_ee build/bench_sm build/bench-m* build/bench-b* \
+		build/bench-ee* build/bench-sm*.log build/bench-sm*.out build/bench-sm*.backups/* \
 		build/fake/*.o build/fake/stock/* build/fake/clone*/*
 
 .PHONY: all clean FORCE bench fw-images midi-images $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable \
-	bench-ee $(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b0-nodriver
+	bench-ee $(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b0-nodriver bench-sm bench-sm-cypress bench-sm-nobackup
