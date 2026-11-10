@@ -23,7 +23,7 @@ Detail, acceptance tests, risks and open decisions for each milestone: [`MILESTO
 | M4 | Outputs: LEDs `0c`, config `0f`, power-up config, startup animation; the first PSoC writes (`m4/m4.c`, `common/outputs.c`) | passed on the tester's unit (2026-11-05); the LED map holds for all 32 indices; the 2026-11-07 build passed again |
 | M5 | LCD: stock's reset and cmd `08` on Port D / PC0..PC4, plus fw-A's own splash until the host's first `08` (`m5/m5.c`, `common/lcd.c`, `common/gfx.c`, `common/splash.c`) | passed on the tester's unit (2026-11-07, notes 10.20), after a startup fix (notes 10.19); the first build did not come back after the load (2026-11-06, notes 10.18). Since then the splash draws in slices of about 1 ms (MILESTONES M5), not yet on the unit |
 | M6 | MIDI: UART0 at 31,250 baud, MIDI in as report `06`, cmds `06`/`07` (`m6/m6.c`, `common/midi.c`) | passed on the tester's unit (2026-11-07, notes 10.22), MIDI looped through a cable |
-| EE | Reads U101, the boot EEPROM, into RAM for the bench to peek; no USB code (`eedump/eedump.c`, `common/i2c.c` with `FWA_EEPROM`). Reads only: no write routine is linked | built and tested offline (2026-11-08); not yet on the unit |
+| EE | Reads U101, the boot EEPROM, into RAM for the bench to peek; no USB code (`eedump/eedump.c`, `common/i2c.c` with `FWA_EEPROM`). Reads only: no write routine is linked | ran on the tester's unit (2026-11-08, notes 10.24): U101 is an 8 KB part at `0x51`, read twice identically with 0 errors; the bench's header check was too strict (fixed in kore2view, the image is unchanged) |
 
 ### Tested images
 
@@ -41,6 +41,7 @@ Commit `8e67c31` (2026-11-07) changed every image from M1 on: `common/usb.c` put
 | `m4.ihx` | 2026-11-07 | `8e67c31` | 4,805 B | `61665ac166646f851ccefee23f79a0db` |
 | `m5.ihx` | 2026-11-07 | `8e67c31` | 11,766 B | `2d8a6c4194ba35442ca6d43c08adc6fd` |
 | `m6.ihx` | 2026-11-07 | `fa488ab` | 13,623 B | `bae633ec109f632dfe69d967c5537d32` |
+| `eedump.ihx` | 2026-11-08 | `29a0692` | 1,311 B | `d00a7935b8df97a12c5bd52b55d65d2d` |
 
 ## M0 run order (on the unit)
 
