@@ -301,7 +301,9 @@ static unsigned u101_ptr;
 static void u101_fill(void)
 {
     memset(u101, 0xFF, sizeof u101);
-    static const uint8_t head[8] = {0xC2, 0xcc, 0x17, 0x12, 0x47, 0x08, 0x00, 0x00};
+    /* the tester's unit (notes 10.24): C2, VID/PID/DID all 0000 (unused by a
+     * C2 load), config 40 (100 kHz, DISCON) */
+    static const uint8_t head[8] = {0xC2, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x40};
     memcpy(u101, head, 8);
     unsigned off = 8;
     static const unsigned lens[2] = {0x0C00, 0x0080}, addrs[2] = {0x0000, 0x1000};

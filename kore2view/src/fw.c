@@ -435,8 +435,9 @@ static void ee_log_status(fw_worker *w, const uint8_t *s)
  * records of a 16-bit length, MSB first, with bit 15 marking the last one, a
  * 16-bit address, MSB first, and the data; the last record writes 0 to
  * CPUCS). Logs the header and the records and looks for the serial string,
- * whose offset is logged but never its content. Returns 1 if the dump holds
- * a KORE 2 boot image that walks cleanly. */
+ * whose offset is logged but never its content. Returns 1 for a C0 header
+ * with the KORE 2's IDs or a C2 image that walks cleanly to its CPUCS
+ * record. */
 static int ee_decode(fw_worker *w, const uint8_t *d, unsigned n, char *note, size_t cap)
 {
     if (d[0] != 0xC0 && d[0] != 0xC2) {
@@ -448,9 +449,15 @@ static int ee_decode(fw_worker *w, const uint8_t *d, unsigned n, char *note, siz
     unsigned vid = le16(d + 1), pid = le16(d + 3), did = le16(d + 5), cfg = d[7];
     wlog(w, "EE header: %02X, VID %04x PID %04x bcdDevice %04x, config %02x (I2C %s%s)", d[0], vid, pid, did, cfg,
          cfg & 0x01 ? "400 kHz" : "100 kHz", cfg & 0x40 ? ", DISCON set" : "");
+    /* A C0 part enumerates with the header's IDs, so they must be the KORE
+     * 2's. A C2 load sets RENUM, so the firmware's own descriptors answer the
+     * host and the header's IDs are unused unless the firmware clears RENUM,
+     * which v8 does not: the tester's unit has 0000:0000 there (notes 10.24). */
     int ids = vid == 0x17cc && pid == 0x4712;
     if (!ids)
-        wlog(w, "EE: the header's VID/PID are not the KORE 2's 17cc:4712");
+        wlog(w, d[0] == 0xC0 ? "EE: the header's VID/PID are not the KORE 2's 17cc:4712"
+                             : "EE: the header's VID/PID are not 17cc:4712; a C2 load does not use them (the firmware "
+                               "enumerates with its own descriptors)");
     if (d[0] == 0xC0) {
         snprintf(note, cap, "C0 %04x:%04x, no firmware", vid, pid);
         return ids;
@@ -495,7 +502,7 @@ static int ee_decode(fw_worker *w, const uint8_t *d, unsigned n, char *note, siz
             break;
         }
     snprintf(note, cap, "C2 %04x:%04x %u recs %u B", vid, pid, recs, bytes);
-    return ids && ended && cpucs;
+    return ended && cpucs;
 }
 
 /* Writes the 8 KB next to the app (or in the current directory). */
