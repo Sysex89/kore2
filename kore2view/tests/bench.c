@@ -8,12 +8,18 @@
  * if the display holds it pixel for pixel. Then the controls, the replug, and
  * a button on stock.
  *
- *   bench_m<N> [--no-cable] [--stop] [--fw-dir DIR] [--log FILE]
+ *   bench_m<N> [--no-cable] [--stop] [--no-driver] [--fw-dir DIR] [--log FILE]
  *     --no-cable  no cable from MIDI OUT to MIDI IN (M6's loop is skipped)
  *     --stop      answer STOP to every question (those checks must fail)
+ *     --no-driver fw-B only: the OS has no MIDI class driver (that check must fail)
  *
  * Exit 0 if every check ends as expected: PASS, except the loop without the
  * cable (SKIP) and the questions with --stop (FAIL).
+ *
+ * Built with FWB (bench_b<N>) the image is fw-B's midi/build/b<N>.ihx: the
+ * person only replugs, the fake's class driver binds to the device, and at
+ * the end no reply of the device may have gone to that driver instead of the
+ * bench.
  */
 #include "../src/fw.h"
 #include "../src/layout.h"
@@ -208,9 +214,11 @@ static void person_step(person *p, const fw_status *st, source *src)
 
 /* ---- main ---- */
 
-static int expected(const char *name, int cable, int stop)
+static int expected(const char *name, int cable, int stop, int no_driver)
 {
-    if (!cable && !strcmp(name, "MIDI loop: OUT -> IN"))
+    if (no_driver && !strcmp(name, "OS MIDI driver bound"))
+        return CK_FAIL;
+    if (!cable && (!strcmp(name, "MIDI loop: OUT -> IN") || !strncmp(name, "Port 2 loop", 11)))
         return CK_SKIP;
     if (stop && (!strcmp(name, "LEDs: panel = screen") || !strcmp(name, "Display: splash") ||
                  !strcmp(name, "Display: host picture")))
@@ -220,26 +228,34 @@ static int expected(const char *name, int cable, int stop)
 
 int main(int argc, char **argv)
 {
+#ifdef FWB
+    const char *dir = "../midi/build", *log = NULL;
+#else
     const char *dir = "../fw/build", *log = NULL;
-    int cable = 1;
+#endif
+    int cable = 1, no_driver = 0;
     person p = {0};
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--no-cable"))
             cable = 0;
         else if (!strcmp(argv[i], "--stop"))
             p.stop = 1;
+        else if (!strcmp(argv[i], "--no-driver"))
+            no_driver = 1;
         else if (!strcmp(argv[i], "--fw-dir") && i + 1 < argc)
             dir = argv[++i];
         else if (!strcmp(argv[i], "--log") && i + 1 < argc)
             log = argv[++i];
         else {
-            fprintf(stderr, "usage: %s [--no-cable] [--stop] [--fw-dir DIR] [--log FILE]\n", argv[0]);
+            fprintf(stderr, "usage: %s [--no-cable] [--stop] [--no-driver] [--fw-dir DIR] [--log FILE]\n", argv[0]);
             return 2;
         }
     }
     char image[16], logpath[600];
 #ifdef EEDUMP
     snprintf(image, sizeof image, "eedump.ihx");
+#elif defined(FWB)
+    snprintf(image, sizeof image, "b%d.ihx", FWB);
 #else
     snprintf(image, sizeof image, "m%d.ihx", MILESTONE);
 #endif
@@ -250,12 +266,14 @@ int main(int argc, char **argv)
         if (!strcmp(list[i].name, image))
             e = i;
     if (e < 0 || !list[e].ok) {
-        fprintf(stderr, "no usable %s in %s (make -C fw first)\n", image, dir);
+        fprintf(stderr, "no usable %s in %s (make -C fw, or make -C midi, first)\n", image, dir);
         return 2;
     }
     printf("bench: %s (%s) against the fake KORE 2, %s\n", image, fw_test_name(list[e].test),
            cable ? "MIDI cable OUT -> IN" : "no MIDI cable");
 
+    if (no_driver)
+        fdev_no_class_driver();
     fdev_start(cable);
     layout_init();
     static ui_state ui;
@@ -306,7 +324,7 @@ int main(int argc, char **argv)
     printf("\nchecks: %s\n", st.title);
     static const char *const tag[] = {"[    ]", "[ .. ]", "[PASS]", "[FAIL]", "[skip]"};
     for (int i = 0; i < st.n_check; i++) {
-        int want = expected(st.check[i].name, cable, p.stop), ok = (int)st.check[i].st == want;
+        int want = expected(st.check[i].name, cable, p.stop, no_driver), ok = (int)st.check[i].st == want;
         bad += !ok;
         printf("  %s %-26s %-48s%s\n", tag[st.check[i].st], st.check[i].name, st.check[i].note,
                ok ? "" : want == CK_PASS ? "  <- expected PASS" : want == CK_SKIP ? "  <- expected skip" : "  <- expected FAIL");
@@ -315,6 +333,11 @@ int main(int argc, char **argv)
         printf("  (stopped after %d s with checks still open)\n", RUN_MS / 1000);
     if (fdev_trouble()[0])
         printf("fake device: %s\n", fdev_trouble());
+    if (fdev_kdriver_took()) { /* the bench talked while the OS's driver still held the MIDI interface */
+        printf("fake device: the class driver read %u of the device's packets, which the bench then missed\n",
+               fdev_kdriver_took());
+        bad++;
+    }
     char err[200];
     if (fw_save_log(fw, logpath, err, sizeof err))
         fprintf(stderr, "log: %s\n", err);

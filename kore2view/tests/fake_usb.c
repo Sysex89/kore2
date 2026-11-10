@@ -1,17 +1,20 @@
 /*
  * A fake libusb-1.0: exactly the calls libkore2 and kore2view make, answered
  * by the fake KORE 2 (fake_dev.h) instead of a USB bus. Linked in place of
- * -lusb-1.0. One device, 17cc:4712, at most.
+ * -lusb-1.0. One device at most: 17cc:4712 (stock, fw-A), or 1209:0001 while
+ * it runs fw-B, by the device descriptor it enumerated with.
  */
 #include "fake_dev.h"
 #include <libusb-1.0/libusb.h>
 #include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 _Static_assert(FDEV_E_IO == LIBUSB_ERROR_IO && FDEV_E_NO_DEVICE == LIBUSB_ERROR_NO_DEVICE &&
                    FDEV_E_BUSY == LIBUSB_ERROR_BUSY && FDEV_E_TIMEOUT == LIBUSB_ERROR_TIMEOUT &&
-                   FDEV_E_PIPE == LIBUSB_ERROR_PIPE,
+                   FDEV_E_PIPE == LIBUSB_ERROR_PIPE && FDEV_E_NOT_FOUND == LIBUSB_ERROR_NOT_FOUND &&
+                   FDEV_E_OVERFLOW == LIBUSB_ERROR_OVERFLOW,
                "fake_dev.h's error codes must be libusb's");
 
 struct libusb_context {
@@ -26,12 +29,16 @@ struct libusb_device {
 
 struct libusb_device_handle {
     struct libusb_device dev;
-    int claimed;
+    int auto_detach;
 };
 
-/* Who has claimed interface 0 (one handle at a time, as the kernel enforces). */
+/* Who has claimed each interface (one handle at a time, as the kernel
+ * enforces). Stock and fw-A have interface 0 only; fw-B has 0 (AudioControl)
+ * and 1 (MIDIStreaming, with its two endpoints). */
 static pthread_mutex_t claim_mu = PTHREAD_MUTEX_INITIALIZER;
-static libusb_device_handle *claimer;
+static libusb_device_handle *claimer[2];
+
+static int is_fwb(const libusb_device *d) { return d->desc[8] == 0x09 && d->desc[9] == 0x12; }
 
 int LIBUSB_CALL libusb_init(libusb_context **ctx)
 {
@@ -50,8 +57,6 @@ void LIBUSB_CALL libusb_exit(libusb_context *ctx) { free(ctx); }
 libusb_device_handle *LIBUSB_CALL libusb_open_device_with_vid_pid(libusb_context *ctx, uint16_t vid, uint16_t pid)
 {
     (void)ctx;
-    if (vid != 0x17cc || pid != 0x4712)
-        return NULL;
     unsigned g = fdev_attach();
     if (!g)
         return NULL;
@@ -60,6 +65,10 @@ libusb_device_handle *LIBUSB_CALL libusb_open_device_with_vid_pid(libusb_context
         return NULL;
     h->dev.gen = g;
     fdev_info(g, h->dev.desc, &h->dev.bus, &h->dev.addr);
+    if ((h->dev.desc[8] | h->dev.desc[9] << 8) != vid || (h->dev.desc[10] | h->dev.desc[11] << 8) != pid) {
+        free(h); /* the device on the bus is the other one */
+        return NULL;
+    }
     return h;
 }
 
@@ -68,40 +77,64 @@ void LIBUSB_CALL libusb_close(libusb_device_handle *h)
     if (!h)
         return;
     pthread_mutex_lock(&claim_mu);
-    if (claimer == h)
-        claimer = NULL;
+    for (int i = 0; i < 2; i++)
+        if (claimer[i] == h)
+            claimer[i] = NULL;
     pthread_mutex_unlock(&claim_mu);
     free(h);
 }
 
 int LIBUSB_CALL libusb_set_auto_detach_kernel_driver(libusb_device_handle *h, int enable)
 {
-    (void)h;
-    (void)enable;
+    h->auto_detach = enable;
     return 0;
+}
+
+/* The OS's driver on an interface: only fw-B has one here (its MIDI class
+ * driver, fake_dev.h); snd-usb-caiaq on stock is not modelled. */
+int LIBUSB_CALL libusb_kernel_driver_active(libusb_device_handle *h, int iface)
+{
+    return fdev_kdriver(h->dev.gen, iface);
+}
+
+int LIBUSB_CALL libusb_detach_kernel_driver(libusb_device_handle *h, int iface)
+{
+    return fdev_kdriver_detach(h->dev.gen, iface);
+}
+
+int LIBUSB_CALL libusb_attach_kernel_driver(libusb_device_handle *h, int iface)
+{
+    pthread_mutex_lock(&claim_mu);
+    int rc = iface >= 0 && iface < 2 && claimer[iface] ? LIBUSB_ERROR_BUSY
+                                                        : fdev_kdriver_attach(h->dev.gen, iface, !claimer[1]);
+    pthread_mutex_unlock(&claim_mu);
+    return rc;
 }
 
 int LIBUSB_CALL libusb_claim_interface(libusb_device_handle *h, int iface)
 {
-    if (iface != 0)
+    if (iface < 0 || iface > (is_fwb(&h->dev) ? 1 : 0))
         return LIBUSB_ERROR_NOT_FOUND;
     if (!fdev_alive(h->dev.gen))
         return LIBUSB_ERROR_NO_DEVICE;
+    if (fdev_kdriver(h->dev.gen, iface) == 1 && (!h->auto_detach || fdev_kdriver_detach(h->dev.gen, iface)))
+        return LIBUSB_ERROR_BUSY; /* the OS's driver holds it */
     pthread_mutex_lock(&claim_mu);
-    int rc = claimer && claimer != h ? LIBUSB_ERROR_BUSY : 0;
+    int rc = claimer[iface] && claimer[iface] != h ? LIBUSB_ERROR_BUSY : 0;
     if (!rc)
-        claimer = h;
+        claimer[iface] = h;
     pthread_mutex_unlock(&claim_mu);
     return rc;
 }
 
 int LIBUSB_CALL libusb_release_interface(libusb_device_handle *h, int iface)
 {
-    (void)iface;
+    if (iface < 0 || iface > 1)
+        return LIBUSB_ERROR_NOT_FOUND;
     pthread_mutex_lock(&claim_mu);
-    int rc = claimer == h ? 0 : LIBUSB_ERROR_NOT_FOUND;
-    if (claimer == h)
-        claimer = NULL;
+    int rc = claimer[iface] == h ? 0 : LIBUSB_ERROR_NOT_FOUND;
+    if (claimer[iface] == h)
+        claimer[iface] = NULL;
     pthread_mutex_unlock(&claim_mu);
     return rc;
 }
@@ -146,6 +179,45 @@ int LIBUSB_CALL libusb_control_transfer(libusb_device_handle *h, uint8_t type, u
 int LIBUSB_CALL libusb_bulk_transfer(libusb_device_handle *h, unsigned char ep, unsigned char *data, int len,
                                      int *transferred, unsigned int timeout)
 {
+    if (ep == 0x02 || ep == 0x86) {
+        /* fw-B's MIDI endpoints. usbfs lets only the interface's holder use
+         * them: with the OS's driver bound the transfer is refused. */
+        pthread_mutex_lock(&claim_mu);
+        int mine = claimer[1] == h;
+        pthread_mutex_unlock(&claim_mu);
+        if (transferred)
+            *transferred = 0;
+        if (!is_fwb(&h->dev))
+            return LIBUSB_ERROR_INVALID_PARAM;
+        if (!mine)
+            return fdev_kdriver(h->dev.gen, 1) == 1 ? LIBUSB_ERROR_BUSY : LIBUSB_ERROR_IO;
+        if (ep == 0x86) {
+            int rc = fdev_midi_in(h->dev.gen, data, len, timeout);
+            if (transferred && rc > 0)
+                *transferred = rc;
+            return rc < 0 ? rc : 0;
+        }
+        /* OUT: the host controller cuts a transfer into 512-byte packets (high
+         * speed), and the timeout runs over all of them. */
+        struct timespec t;
+        clock_gettime(CLOCK_MONOTONIC, &t);
+        long long end = (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000 + (timeout ? timeout : 3600000u);
+        int sent = 0;
+        do {
+            clock_gettime(CLOCK_MONOTONIC, &t);
+            long long left = end - ((long long)t.tv_sec * 1000 + t.tv_nsec / 1000000);
+            int rc = fdev_midi_out(h->dev.gen, data + sent, len - sent, left > 0 ? (unsigned)left : 1);
+            if (rc < 0) {
+                if (transferred)
+                    *transferred = sent;
+                return rc;
+            }
+            sent += rc;
+        } while (sent < len);
+        if (transferred)
+            *transferred = sent;
+        return 0;
+    }
     int rc = ep == 0x01   ? fdev_bulk_out(h->dev.gen, data, len, timeout)
              : ep == 0x81 ? fdev_bulk_in(h->dev.gen, data, len, timeout)
                           : LIBUSB_ERROR_INVALID_PARAM;

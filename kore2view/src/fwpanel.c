@@ -61,17 +61,18 @@ static void rescan(fwpanel *p)
 {
     char keep[64];
     SDL_strlcpy(keep, p->n ? p->list[p->sel].name : "", sizeof keep);
-    p->n = fw_scan(p->dir, p->list, FW_MAX);
+    p->n = fw_scan2(p->dir, p->dir2, p->list, FW_MAX);
     p->sel = 0;
     for (int i = 0; i < p->n; i++)
         if (!strcmp(p->list[i].name, keep))
             p->sel = i;
 }
 
-void fwpanel_init(fwpanel *p, const char *dir, int enabled)
+void fwpanel_init(fwpanel *p, const char *dir, const char *dir2, int enabled)
 {
     memset(p, 0, sizeof *p);
     SDL_strlcpy(p->dir, dir, sizeof p->dir);
+    SDL_strlcpy(p->dir2, dir2 ? dir2 : "", sizeof p->dir2);
     p->enabled = enabled;
     rescan(p);
 }

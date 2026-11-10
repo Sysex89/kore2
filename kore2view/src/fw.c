@@ -1,6 +1,7 @@
 #include "fw.h"
 #include "kore2.h"
 #include "kore2_fx2.h"
+#include "kore2_midi.h"
 #include "layout.h"
 #include <SDL3/SDL.h>
 #include <errno.h>
@@ -31,6 +32,16 @@
 #define EE_PEEK_LEN (EE_STATUS + EE_STATUS_LEN - EE_BUF)
 #define EE_WAIT_MS 3000 /* the dump takes about a second at 100 kHz */
 enum { EE_ST_START, EE_ST_PROBE, EE_ST_DUMP, EE_ST_DONE, EE_ST_NOCHIP, EE_ST_FAILED };
+/* fw-B (midi/): the fw_id strings of b0.c and b1.c, and the debug block of
+ * midi/common/debug.h (layout 2) */
+#define B0_ID "KORE2-FW-B B0 usb-midi loopback"
+#define B1_ID "KORE2-FW-B B1 usb-midi din"
+#define FWB_DBG_LEN 0x80
+#define FWB_DRIVER_MS 3000 /* how long the OS's class driver gets to bind after an enumeration */
+#define FWB_QUIET_MS 500   /* an echo is back within a millisecond, a looped byte after 320 us on the wire */
+#define FWB_LONG 2003      /* the long SysEx: F0 7D, 2000 bytes, F7; 0.64 s on the wire at 31,250 baud */
+#define FWB_LONG_MS 8000
+#define FWB_SETTLE_MS 1000 /* between giving the device back to the OS's driver and the peek's hold (notes 10.22: A11) */
 /* Debug block of the clones: M1's is 0x92 bytes (fw/m1/m1.c), fw/common/debug.h
  * (M2 on) adds EP1 up to 0xBA. Reading the longer one is harmless for M1. */
 #define DBG_LEN 0x134 /* fw/common/debug.h with FWA_MIDI (M6); the earlier blocks are shorter */
@@ -86,10 +97,20 @@ int fw_scan(const char *dir, fw_entry *out, int max)
                   : k2_image_has(&im, M5_ID) ? FW_TEST_M5
                   : k2_image_has(&im, M6_ID) ? FW_TEST_M6
                   : k2_image_has(&im, EE_ID) ? FW_TEST_EEDUMP
+                  : k2_image_has(&im, B0_ID) ? FW_TEST_B0
+                  : k2_image_has(&im, B1_ID) ? FW_TEST_B1
                                              : FW_TEST_NONE;
     }
     SDL_free(names);
     SDL_qsort(out, (size_t)n, sizeof *out, by_name);
+    return n;
+}
+
+int fw_scan2(const char *dir, const char *dir2, fw_entry *out, int max)
+{
+    int n = fw_scan(dir, out, max);
+    if (dir2 && dir2[0] && n < max)
+        n += fw_scan(dir2, out + n, max - n);
     return n;
 }
 
@@ -103,6 +124,8 @@ const char *fw_test_name(fw_test t)
            : t == FW_TEST_M5 ? "M5 LCD check"
            : t == FW_TEST_M6 ? "M6 MIDI check"
            : t == FW_TEST_EEDUMP ? "EE U101 EEPROM dump"
+           : t == FW_TEST_B0 ? "B0 USB-MIDI echo check"
+           : t == FW_TEST_B1 ? "B1 MIDI DIN check"
                              : "load + verify only";
 }
 
@@ -714,13 +737,13 @@ static k2_fx2 *wait_clone(fw_worker *w, const k2_fx2_info *old, unsigned bcd, k2
                 return f;
             }
             if (!present || in.bcd_device != last.bcd_device || in.bus != last.bus || in.address != last.address)
-                wlog(w, "clone: +%u ms: 17cc:4712 on the bus as bcdDevice 0x%04x, bus %u address %u", t,
-                     in.bcd_device, in.bus, in.address);
+                wlog(w, "clone: +%u ms: %04x:%04x on the bus as bcdDevice 0x%04x, bus %u address %u", t, in.vid,
+                     in.pid, in.bcd_device, in.bus, in.address);
             present = 1;
             last = in;
             k2_fx2_close(f);
         } else if (present) {
-            wlog(w, "clone: +%u ms: no 17cc:4712 on the bus (was bcdDevice 0x%04x, bus %u address %u)", t,
+            wlog(w, "clone: +%u ms: no KORE 2 on the bus (was bcdDevice 0x%04x, bus %u address %u)", t,
                  last.bcd_device, last.bus, last.address);
             present = 0;
         }
@@ -730,7 +753,7 @@ static k2_fx2 *wait_clone(fw_worker *w, const k2_fx2_info *old, unsigned bcd, k2
         wlog(w, "clone: not back within %u ms; the bus still shows bcdDevice 0x%04x, bus %u address %u", REENUM_MS,
              last.bcd_device, last.bus, last.address);
     else
-        wlog(w, "clone: not back within %u ms; no 17cc:4712 on the bus", REENUM_MS);
+        wlog(w, "clone: not back within %u ms; no KORE 2 on the bus", REENUM_MS);
     return NULL;
 }
 
@@ -739,7 +762,8 @@ static k2_fx2 *wait_clone(fw_worker *w, const k2_fx2_info *old, unsigned bcd, k2
 static k2_fx2 *clone_back(fw_worker *w, const k2_fx2_info *before, unsigned bcd, int idx, k2_fx2_info *info)
 {
     set_check(w, idx, CK_RUN, "waiting for it to come back");
-    wlog(w, "clone: waiting up to %u ms for 17cc:4712 with bcdDevice 0x%04x on a new address", REENUM_MS, bcd);
+    wlog(w, "clone: waiting up to %u ms for %s with bcdDevice 0x%04x on a new address", REENUM_MS,
+         (bcd >> 8) == 0xB0 ? "1209:0001" : "17cc:4712", bcd);
     k2_fx2_info now;
     unsigned ms = 0;
     k2_fx2 *f = wait_clone(w, before, bcd, &now, &ms);
@@ -751,7 +775,8 @@ static k2_fx2 *clone_back(fw_worker *w, const k2_fx2_info *before, unsigned bcd,
     set_check(w, idx, CK_PASS, "%x.%02x after %u ms", bcd >> 8, bcd & 0xff, ms);
     if (info)
         *info = now;
-    wlog(w, "clone: back after %u ms as bcdDevice 0x%04x, bus %u address %u", ms, now.bcd_device, now.bus, now.address);
+    wlog(w, "clone: back after %u ms as %04x:%04x bcdDevice 0x%04x, bus %u address %u", ms, now.vid, now.pid,
+         now.bcd_device, now.bus, now.address);
     return f;
 }
 
@@ -1940,6 +1965,532 @@ static void m3_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, con
         arm_answer(w, C4_LEDS, c_controls);
 }
 
+/* ---- fw-B (midi/): a USB-MIDI class device ---- */
+
+/* B0's list; B1's has the long SysEx before the peek. */
+enum { CB_RAMTEST, CB_LOAD, CB_REENUM, CB_DESCS, CB_DRIVER, CB_PORT1, CB_PORT2, CB0_PEEK, CB0_AGAIN, CB0_REPLUG };
+enum { CB1_LONG = CB_PORT2 + 1, CB1_PEEK, CB1_AGAIN, CB1_REPLUG };
+
+/* The bcdDevice a fw-B image will report, from its own device descriptor
+ * (class 0, 1209:0001; midi/common/desc.c), or -1. */
+static const uint8_t fwb_dev_head[12] = {0x12, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x40, 0x09, 0x12, 0x01, 0x00};
+
+static int fwb_image_bcd(const k2_image *im)
+{
+    for (unsigned a = 0; a + 18 <= K2_RAM_SIZE; a++)
+        if (!memcmp(im->data + a, fwb_dev_head, sizeof fwb_dev_head))
+            return im->data[a + 12] | im->data[a + 13] << 8;
+    return -1;
+}
+
+static int is_fwb_bcd(unsigned bcd) { return (bcd >> 8) == 0xB0; }
+
+/* Notes a string index a descriptor names (0 = none), once. */
+static void fwb_use(uint8_t *used, int *n, uint8_t ix)
+{
+    for (int i = 0; i < *n; i++)
+        if (used[i] == ix)
+            return;
+    if (ix && *n < 16)
+        used[(*n)++] = ix;
+}
+
+/* What the device answers a host's descriptor requests with, against the
+ * bytes in the image it was loaded from. fw-B has no stock to compare with,
+ * and what a class driver makes of the descriptors is midi/tests/test_usb.c's
+ * job; this says the device serves them whole, at the speed it runs at. */
+static void fwb_descs(fw_worker *w, k2_fx2 *f, const k2_image *im, int idx)
+{
+    set_check(w, idx, CK_RUN, NULL);
+    const uint8_t *idev = NULL, *icfg[2] = {NULL, NULL};
+    static const uint8_t cfg_head[4] = {0x09, 0x02, 0x85, 0x00}; /* CONFIGURATION, wTotalLength 133 */
+    int ncfg = 0;
+    for (unsigned a = 0; a + 133 <= K2_RAM_SIZE; a++) {
+        if (!idev && !memcmp(im->data + a, fwb_dev_head, sizeof fwb_dev_head))
+            idev = im->data + a;
+        if (ncfg < 2 && !memcmp(im->data + a, cfg_head, sizeof cfg_head) && im->data[a + 4] == 2)
+            icfg[ncfg++] = im->data + a;
+    }
+    if (!idev || ncfg != 2) {
+        wlog(w, "fw-B: the image holds %s device descriptor and %d configuration descriptors of 133 bytes (expected 2)",
+             idev ? "a" : "no", ncfg);
+        set_check(w, idx, CK_FAIL, "image: descriptors not found");
+        return;
+    }
+    uint8_t dev[64], cfg[255], other[255], qual[64], str[255];
+    int dev_n = k2_fx2_get_descriptor(f, 1, 0, 0, dev, sizeof dev);
+    int cfg_n = k2_fx2_get_descriptor(f, 2, 0, 0, cfg, sizeof cfg);
+    int qual_n = k2_fx2_get_descriptor(f, 6, 0, 0, qual, sizeof qual);
+    int other_n = k2_fx2_get_descriptor(f, 7, 0, 0, other, sizeof other);
+    wlog(w, "fw-B descriptors: device %d B, config %d B, qualifier %d B, other-speed %d B", dev_n, cfg_n, qual_n, other_n);
+    if (dev_n > 0)
+        wlog_hex(w, "fw-B device", dev, dev_n);
+    if (cfg_n > 0)
+        wlog_hex(w, "fw-B config", cfg, cfg_n);
+    if (dev_n != 18 || memcmp(dev, idev, 18)) {
+        set_check(w, idx, CK_FAIL, "device descriptor: %d B, differs", dev_n);
+        return;
+    }
+    int which = cfg_n != 133 ? -1 : !memcmp(cfg, icfg[0], 133) ? 0 : !memcmp(cfg, icfg[1], 133) ? 1 : -1;
+    if (which < 0) {
+        set_check(w, idx, CK_FAIL, "config: %d B, not the image's", cfg_n);
+        return;
+    }
+    if (qual_n != 10 || qual[1] != 6) {
+        set_check(w, idx, CK_FAIL, "qualifier: %d B", qual_n);
+        return;
+    }
+    if (other_n != 133 || other[0] != 9 || other[1] != 7 || memcmp(other + 2, icfg[1 - which] + 2, 131)) {
+        if (other_n > 0)
+            wlog_hex(w, "fw-B other-speed", other, other_n);
+        set_check(w, idx, CK_FAIL, "other-speed config: %d B, differs", other_n);
+        return;
+    }
+    /* Strings: each one the device names must be in the image, as the ASCII
+     * the firmware widens. Index 0 is the language list. */
+    int n0 = k2_fx2_get_descriptor(f, 3, 0, 0, str, sizeof str), strings = 0;
+    if (n0 != 4 || str[1] != 3) {
+        set_check(w, idx, CK_FAIL, "string 0: %d B", n0);
+        return;
+    }
+    uint8_t used[16];
+    int n_used = 0;
+    unsigned packet = 0; /* the first endpoint's wMaxPacketSize: 512 at high speed, 64 at full speed */
+    fwb_use(used, &n_used, dev[14]); /* iManufacturer, iProduct, iSerialNumber */
+    fwb_use(used, &n_used, dev[15]);
+    fwb_use(used, &n_used, dev[16]);
+    for (int o = 0; o + 2 <= cfg_n && cfg[o] >= 2 && o + cfg[o] <= cfg_n; o += cfg[o]) {
+        const uint8_t *q = cfg + o;
+        if (q[1] == 2 && q[0] >= 9)
+            fwb_use(used, &n_used, q[6]); /* iConfiguration */
+        else if (q[1] == 4 && q[0] >= 9)
+            fwb_use(used, &n_used, q[8]); /* iInterface */
+        else if (q[1] == 0x24 && q[0] >= 6 && (q[2] == 2 || q[2] == 3))
+            fwb_use(used, &n_used, q[q[0] - 1]); /* a MIDI IN or OUT jack's iJack, its last byte */
+        else if (q[1] == 5 && q[0] >= 7 && !packet)
+            packet = le16(q + 4);
+    }
+    for (int i = 0; i < n_used; i++) {
+        char text[64];
+        int n = k2_fx2_get_descriptor(f, 3, used[i], 0x0409, str, sizeof str), k = 0;
+        for (int b = 2; b + 1 < n && k < (int)sizeof text - 1; b += 2)
+            text[k++] = str[b + 1] ? '?' : (char)str[b];
+        text[k] = 0;
+        int ok = n >= 4 && str[1] == 3 && str[0] == n && k > 0 && k2_image_has(im, text);
+        wlog(w, "fw-B string %u: %d B, \"%s\"%s", used[i], n, n > 0 ? text : "", ok ? "" : "  NOT in the image");
+        if (!ok) {
+            set_check(w, idx, CK_FAIL, "string %u: %d B, not the image's", used[i], n);
+            return;
+        }
+        strings++;
+    }
+    set_check(w, idx, CK_PASS, "18+133 B, %u B packets, %d strings", packet, strings);
+}
+
+/* Whether the OS's MIDI class driver bound: it gets FWB_DRIVER_MS from now.
+ * On Linux snd-usb-audio binds the AudioControl interface (0) and holds the
+ * MIDIStreaming one (1) through it once it has made its MIDI ports. Returns
+ * 1 bound, 0 not, -1 the OS does not say. */
+static int fwb_driver(fw_worker *w, k2_fx2 *f, int idx, const char *when)
+{
+    if (idx >= 0)
+        set_check(w, idx, CK_RUN, "waiting for the OS's driver");
+    Uint64 t0 = SDL_GetTicks();
+    int d0, d1;
+    unsigned ms;
+    for (;;) {
+        d0 = k2_fx2_driver_active(f, 0);
+        d1 = k2_fx2_driver_active(f, 1);
+        ms = (unsigned)(SDL_GetTicks() - t0);
+        if (d0 < 0 || (d0 == 1 && d1 == 1) || ms >= FWB_DRIVER_MS || quitting(w))
+            break;
+        SDL_Delay(100);
+    }
+    static const char *const say[] = {"cannot tell", "no driver", "a driver"};
+    wlog(w, "fw-B: the OS's driver %s, %u ms on: interface 0 (AudioControl) %s, interface 1 (MIDIStreaming) %s", when, ms,
+         say[d0 + 1], say[d1 + 1]);
+    if (d0 < 0) {
+        if (idx >= 0)
+            set_check(w, idx, CK_SKIP, "this OS does not say");
+        return -1;
+    }
+    int ok = d0 == 1 && d1 == 1;
+    if (idx >= 0) {
+        if (ok)
+            set_check(w, idx, CK_PASS, "both interfaces, within %u ms", ms);
+        else if (d0 == 1)
+            set_check(w, idx, CK_FAIL, "interface 0 only: no MIDI port?");
+        else
+            set_check(w, idx, CK_FAIL, "no driver after %u ms", ms);
+    }
+    return ok;
+}
+
+/* One session on the MIDI interface: what went each way, by cable. */
+typedef struct {
+    k2m_dev *d;
+    unsigned sent_ev[2], sent_b[2]; /* events and MIDI bytes the device took, cable 0 and 1 */
+    unsigned got_ev[2], got_b[2];   /* and what it sent */
+    unsigned got_other;             /* events on a cable that is no port */
+    int failed;                     /* a transfer failed: the rest of the session is skipped */
+} fwb_run;
+
+#define FWB_EV_MAX 700 /* the long SysEx is 668 events */
+
+/* The reading half of an exchange: a thread of its own, because the device
+ * must be read while the sender waits for it. fw-B holds events for the DIN
+ * port back while its 128-byte send ring drains (a send can block for a
+ * tenth of a second), and what comes round the cable meanwhile fills EP6 and
+ * then the 256-byte receive ring, which drops bytes when full. A MIDI driver
+ * reads all the time; so does this. */
+typedef struct {
+    fwb_run *r;
+    int cable, n;       /* the port under test, and how many bytes are expected back on it */
+    uint8_t *back;
+    Uint64 t0;
+    SDL_AtomicInt stop; /* set by the sender when it has seen enough */
+    SDL_AtomicInt got;  /* bytes back on the cable so far */
+    SDL_AtomicInt last; /* ms since t0 when anything last moved, either way */
+    SDL_AtomicInt err;  /* a negative libusb error */
+} fwb_reader;
+
+static int fwb_read_main(void *arg)
+{
+    fwb_reader *x = arg;
+    fwb_run *r = x->r;
+    int got = 0;
+    while (!SDL_GetAtomicInt(&x->stop)) {
+        uint8_t in[4 * K2M_PACKET_EVENTS];
+        int m = k2m_recv(r->d, in, K2M_PACKET_EVENTS, 20);
+        if (m < 0) {
+            SDL_SetAtomicInt(&x->err, m);
+            break;
+        }
+        for (int i = 0; i < m; i++) {
+            uint8_t b[3];
+            int c = K2M_CABLE(in + 4 * i), nb = k2m_unpack(in + 4 * i, b);
+            if (c > 1) {
+                r->got_other++;
+                continue;
+            }
+            r->got_ev[c]++;
+            r->got_b[c] += (unsigned)nb;
+            if (c != x->cable)
+                continue;
+            for (int j = 0; j < nb; j++, got++)
+                if (got < x->n)
+                    x->back[got] = b[j];
+        }
+        if (m > 0) {
+            SDL_SetAtomicInt(&x->got, got);
+            SDL_SetAtomicInt(&x->last, (int)(SDL_GetTicks() - x->t0));
+        }
+    }
+    return 0;
+}
+
+/* Sends MIDI bytes to a port and gathers what the device sends back on the
+ * same cable into back[] (n bytes at most), until all n are back or nothing
+ * has moved for FWB_QUIET_MS. The events go out as fast as the device takes
+ * them, in packets of up to 512 bytes as a class driver sends them. Returns
+ * the bytes back on that cable, or -1 if a transfer failed. The reader's
+ * counts in r are read only after it has ended. */
+static int fwb_exchange(fw_worker *w, fwb_run *r, int cable, const uint8_t *midi, int n, uint8_t *back, unsigned max_ms)
+{
+    static uint8_t ev[4 * FWB_EV_MAX]; /* one job at a time */
+    int k = k2m_pack(cable, midi, (size_t)n, ev, FWB_EV_MAX);
+    if (k < 0) {
+        wlog(w, "fw-B: internal: the test bytes do not pack into events (%d)", k);
+        r->failed = 1;
+        return -1;
+    }
+    fwb_reader x = {.r = r, .cable = cable, .n = n, .back = back, .t0 = SDL_GetTicks()};
+    SDL_Thread *th = SDL_CreateThread(fwb_read_main, "kore2-midi-in", &x);
+    if (!th) {
+        wlog(w, "fw-B: cannot start the reading thread");
+        r->failed = 1;
+        return -1;
+    }
+    int sent = k2m_send(r->d, ev, (size_t)k, max_ms);
+    if (sent > 0)
+        SDL_SetAtomicInt(&x.last, (int)(SDL_GetTicks() - x.t0));
+    for (;;) {
+        int now = (int)(SDL_GetTicks() - x.t0);
+        if (sent < k || SDL_GetAtomicInt(&x.err) || SDL_GetAtomicInt(&x.got) >= n || quitting(w) ||
+            now - SDL_GetAtomicInt(&x.last) >= FWB_QUIET_MS || now >= (int)max_ms)
+            break;
+        SDL_Delay(2);
+    }
+    SDL_SetAtomicInt(&x.stop, 1);
+    SDL_WaitThread(th, NULL);
+    for (int i = 0; i < (sent > 0 ? sent : 0); i++) {
+        uint8_t b[3];
+        r->sent_b[cable] += (unsigned)k2m_unpack(ev + 4 * i, b);
+    }
+    r->sent_ev[cable] += (unsigned)(sent > 0 ? sent : 0);
+    int err = SDL_GetAtomicInt(&x.err);
+    if (sent < k || err) {
+        if (sent < k)
+            wlog(w, "fw-B: port %d took %d of %d events%s (libusb error %d)", cable + 1, sent > 0 ? sent : 0, k,
+                 sent < 0 ? "" : " and then no more", sent < 0 ? sent : 0);
+        if (err)
+            wlog(w, "fw-B: reading from the device failed (libusb error %d)", err);
+        r->failed = 1;
+        return -1;
+    }
+    return SDL_GetAtomicInt(&x.got);
+}
+
+/* A note on and its note off, so that a synth on MIDI OUT (if the cable to
+ * MIDI IN is not there) is not left sounding; and a SysEx with the ID for
+ * development, which no instrument acts on. */
+static const uint8_t FWB_NOTE[6] = {0x90, 0x3C, 0x7F, 0x80, 0x3C, 0x40};
+static const uint8_t FWB_SYSEX[8] = {0xF0, 0x7D, 0x01, 0x02, 0x03, 0x04, 0x05, 0xF7};
+
+/* The note and the short SysEx to one port, each expected back unchanged.
+ * Returns 1 if both came back the same, 0 if not, -1 if nothing at all came
+ * back to the first (for B1's port 2: no cable). */
+static int fwb_port(fw_worker *w, fwb_run *r, int cable, int idx, const char *how)
+{
+    static const struct {
+        const char *name;
+        const uint8_t *b;
+        int n;
+    } msg[2] = {{"note on + off", FWB_NOTE, sizeof FWB_NOTE}, {"SysEx", FWB_SYSEX, sizeof FWB_SYSEX}};
+    set_check(w, idx, CK_RUN, NULL);
+    for (int i = 0; i < 2; i++) {
+        uint8_t back[16];
+        int got = fwb_exchange(w, r, cable, msg[i].b, msg[i].n, back, 2000);
+        if (got < 0) {
+            set_check(w, idx, CK_FAIL, "transfer failed (see log)");
+            return 0;
+        }
+        int same = got == msg[i].n && !memcmp(back, msg[i].b, (size_t)got);
+        wlog(w, "fw-B port %d: %s, %d bytes sent, %d back%s", cable + 1, msg[i].name, msg[i].n, got,
+             same ? ", the same" : got ? ", NOT the same" : "");
+        if (!same && got)
+            wlog_hex(w, "fw-B   back", back, got > msg[i].n ? msg[i].n : got);
+        if (!got && i == 0)
+            return -1;
+        if (!same) {
+            set_check(w, idx, CK_FAIL, "%s: %d of %d B back%s", msg[i].name, got > msg[i].n ? msg[i].n : got, msg[i].n,
+                      got >= msg[i].n ? ", differs" : "");
+            return 0;
+        }
+    }
+    set_check(w, idx, CK_PASS, "6 + 8 bytes %s, unchanged", how);
+    return 1;
+}
+
+/* B1: 2,003 bytes of SysEx out of MIDI OUT and back in through the cable. */
+static void fwb_long(fw_worker *w, fwb_run *r, int idx)
+{
+    static uint8_t sx[FWB_LONG], back[FWB_LONG];
+    set_check(w, idx, CK_RUN, "about a second");
+    sx[0] = 0xF0;
+    sx[1] = 0x7D;
+    for (int i = 0; i < FWB_LONG - 3; i++)
+        sx[2 + i] = (uint8_t)(i & 0x7F);
+    sx[FWB_LONG - 1] = 0xF7;
+    Uint64 t0 = SDL_GetTicks();
+    int got = fwb_exchange(w, r, K2M_CABLE_DIN, sx, FWB_LONG, back, FWB_LONG_MS);
+    unsigned ms = (unsigned)(SDL_GetTicks() - t0);
+    if (got < 0) {
+        set_check(w, idx, CK_FAIL, "transfer failed (see log)");
+        return;
+    }
+    int n = got < FWB_LONG ? got : FWB_LONG, diff = -1;
+    for (int i = 0; i < n && diff < 0; i++)
+        if (back[i] != sx[i])
+            diff = i;
+    wlog(w, "fw-B port 2: SysEx of %d bytes sent, %d back in %u ms%s", FWB_LONG, got, ms,
+         got == FWB_LONG && diff < 0 ? ", the same" : "");
+    if (diff >= 0) {
+        wlog(w, "fw-B port 2: the first difference is at byte %d: sent %02x, back %02x", diff, sx[diff], back[diff]);
+        set_check(w, idx, CK_FAIL, "differs at byte %d of %d back", diff, got);
+    } else if (got != FWB_LONG)
+        set_check(w, idx, CK_FAIL, "%d of %d bytes back", got, FWB_LONG);
+    else
+        set_check(w, idx, CK_PASS, "%d bytes back unchanged, %u ms", FWB_LONG, ms);
+}
+
+/* Decodes fw-B's debug block (midi/common/debug.h, layout 2) into the log. */
+static void fwb_log_block(fw_worker *w, const uint8_t *d)
+{
+    char tag[5] = {(char)d[0], (char)d[1], (char)d[2], (char)d[3], 0};
+    wlog(w, "%s layout %u: boots %u, flags %02x (%s, %s), %u bus resets, %u setups, %u stalled, %u endpoint resets", tag,
+         d[4], d[5], d[6], d[6] & 1 ? "high speed" : "full speed", d[6] & 2 ? "configured" : "not configured", d[7],
+         le16(d + 8), le16(d + 0x0A), d[0x0C]);
+    unsigned n = le16(d + 8) < 8 ? le16(d + 8) : 8, ring = d[0x0D] & 7;
+    for (unsigned k = 0; k < n; k++) {
+        const uint8_t *s = d + 0x20 + ((ring + 8 - n + k) & 7) * 8;
+        wlog(w, "  setup %02x %02x %02x %02x %02x %02x %02x %02x  %s", s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7],
+             req_name(s));
+    }
+    if (le16(d + 0x0A)) {
+        const uint8_t *s = d + 0x18;
+        wlog(w, "  the last stalled: %02x %02x %02x %02x %02x %02x %02x %02x  %s", s[0], s[1], s[2], s[3], s[4], s[5],
+             s[6], s[7], req_name(s));
+    }
+    wlog(w, "%s stream: from the host %u packets, %u events; to the host %u packets, %u events; %u reserved-CIN events "
+            "skipped; %u for a cable with no port",
+         tag, le16(d + 0x0E), le16(d + 0x10), le16(d + 0x12), le16(d + 0x14), le16(d + 0x16), d[0x6F]);
+    if (d[4] < 2 || d[3] < '1')
+        return;
+    wlog(w, "%s DIN in: %u bytes, %u events to the host; dropped %u (ring full), stray %u, SysEx cut %u, framing errors "
+            "%u; the receive ring's peak %u of 255",
+         tag, le16(d + 0x60), le16(d + 0x62), d[0x6A], d[0x6B], d[0x6C], d[0x6D], d[0x6E]);
+    wlog(w, "%s DIN out: %u bytes, %u events from the host; an event waited for room %u times", tag, le16(d + 0x64),
+         le16(d + 0x66), le16(d + 0x68));
+    /* the last 8 bytes each way, oldest first: the slot after the newest is count & 7 */
+    char in[3 * 8 + 1], out[3 * 8 + 1];
+    for (int dir = 0; dir < 2; dir++) {
+        unsigned count = le16(d + (dir ? 0x64 : 0x60)), have = count < 8 ? count : 8;
+        char *line = dir ? out : in;
+        int k = 0;
+        line[0] = 0;
+        for (unsigned i = 0; i < have; i++)
+            k += snprintf(line + k, 3 * 8 + 1 - (size_t)k, "%02x ", d[(dir ? 0x78 : 0x70) + ((count - have + i) & 7)]);
+        if (k)
+            line[k - 1] = 0;
+    }
+    wlog(w, "%s DIN last bytes in: %s; out: %s", tag, in[0] ? in : "none", out[0] ? out : "none");
+}
+
+/* The peek, and its counters against what this session sent and got back. */
+static void fwb_peek(fw_worker *w, k2_fx2 *f, int idx, const fwb_run *r, int b1, int session)
+{
+    uint8_t d[FWB_DBG_LEN];
+    char magic[5] = {'K', '2', 'B', (char)('0' + b1), 0};
+    set_check(w, idx, CK_RUN, NULL);
+    cb_ctx cc = {w, -1, -1};
+    k2_fx2_cb cb = {cb_log, NULL, &cc};
+    if (k2_fx2_peek(f, M0_ADDR, d, sizeof d, &cb) != K2_FX2_OK) {
+        set_check(w, idx, CK_FAIL, "peek failed (see log)");
+        return;
+    }
+    store_peek(w, d);
+    wlog(w, "fw-B: the peek restarted it, so it renumerates once more");
+    if (memcmp(d, magic, 4)) {
+        set_check(w, idx, CK_FAIL, "no %s magic", magic);
+        return;
+    }
+    fwb_log_block(w, d);
+    if (d[4] != 2) {
+        set_check(w, idx, CK_FAIL, "layout %u, the bench reads 2", d[4]);
+        return;
+    }
+    if (d[5] != 1 || !(d[6] & 2)) {
+        set_check(w, idx, CK_FAIL, "boots %u, %s", d[5], d[6] & 2 ? "configured" : "NOT configured");
+        return;
+    }
+    if (!session) { /* the MIDI interface could not be opened: nothing to compare */
+        set_check(w, idx, CK_PASS, "%s, %u setups; no MIDI session", d[6] & 1 ? "high speed" : "full speed", le16(d + 8));
+        return;
+    }
+    unsigned out_ev = le16(d + 0x10), in_ev = le16(d + 0x14);
+    unsigned sent = r->sent_ev[0] + r->sent_ev[1], got = r->got_ev[0] + r->got_ev[1] + r->got_other;
+    wlog(w, "fw-B: the bench sent %u events (%u + %u) and read %u (%u + %u); the device counted %u from the host and %u to "
+            "it",
+         sent, r->sent_ev[0], r->sent_ev[1], got, r->got_ev[0], r->got_ev[1], out_ev, in_ev);
+    if (out_ev != sent || in_ev != got) {
+        set_check(w, idx, CK_FAIL, "events %u/%u, device %u/%u", sent, got, out_ev, in_ev);
+        return;
+    }
+    if (le16(d + 0x16) || d[0x6F]) {
+        set_check(w, idx, CK_FAIL, "%u skipped, %u for no port", le16(d + 0x16), d[0x6F]);
+        return;
+    }
+    if (!b1) {
+        set_check(w, idx, CK_PASS, "%u events each way, %u stalls", out_ev, le16(d + 0x0A));
+        return;
+    }
+    unsigned rx_b = le16(d + 0x60), rx_ev = le16(d + 0x62), tx_b = le16(d + 0x64), tx_ev = le16(d + 0x66);
+    unsigned errors = d[0x6A] + d[0x6B] + d[0x6C] + d[0x6D];
+    wlog(w, "fw-B: port 2 took %u events, %u bytes, from the bench and gave %u events, %u bytes, back; the device counted "
+            "%u events, %u bytes out of MIDI OUT and %u bytes, %u events in at MIDI IN",
+         r->sent_ev[1], r->sent_b[1], r->got_ev[1], r->got_b[1], tx_ev, tx_b, rx_b, rx_ev);
+    if (tx_ev != r->sent_ev[1] || tx_b != r->sent_b[1])
+        set_check(w, idx, CK_FAIL, "DIN out %u B, the bench sent %u", tx_b, r->sent_b[1]);
+    else if (rx_ev != r->got_ev[1] || rx_b != r->got_b[1])
+        set_check(w, idx, CK_FAIL, "DIN in %u B, the bench got %u", rx_b, r->got_b[1]);
+    else if (errors)
+        set_check(w, idx, CK_FAIL, "drop %u stray %u cut %u framing %u", d[0x6A], d[0x6B], d[0x6C], d[0x6D]);
+    else
+        set_check(w, idx, CK_PASS, "out %u B, in %u B, 0 errors, peak %u", tx_b, rx_b, d[0x6E]);
+}
+
+static void fwb_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, const k2_image *im, int b1)
+{
+    int i_peek = b1 ? CB1_PEEK : CB0_PEEK, i_again = i_peek + 1;
+    k2_fx2_info at;
+    k2_fx2 *f = clone_back(w, before, bcd, CB_REENUM, &at);
+    if (!f)
+        return;
+    fwb_descs(w, f, im, CB_DESCS);
+    int driver = fwb_driver(w, f, CB_DRIVER, "after the load");
+
+    /* The MIDI interface, taken from the OS's driver for the session. */
+    fwb_run r = {0};
+    k2m_info mi;
+    const char *err = NULL;
+    set_check(w, CB_PORT1, CK_RUN, NULL);
+    r.d = k2m_open(&mi, &err);
+    if (!r.d) {
+        wlog(w, "fw-B: %s", err ? err : "cannot open the MIDI interface");
+        set_check(w, CB_PORT1, CK_FAIL, "open failed (see log)");
+        set_check(w, CB_PORT2, CK_SKIP, NULL);
+        if (b1)
+            set_check(w, CB1_LONG, CK_SKIP, NULL);
+    } else {
+        wlog(w, "fw-B: the bench holds the MIDI interface (EP2 OUT, EP6 IN); the OS's driver is detached meanwhile");
+        uint8_t stale[4 * K2M_PACKET_EVENTS];
+        int old = k2m_recv(r.d, stale, K2M_PACKET_EVENTS, 50); /* nothing should be waiting */
+        if (old > 0) {
+            wlog(w, "fw-B: %d events were waiting in the device before the bench sent anything", old);
+            r.got_other += (unsigned)old;
+        }
+        fwb_port(w, &r, K2M_CABLE_CONTROLS, CB_PORT1, "echoed");
+        if (r.failed) {
+            set_check(w, CB_PORT2, CK_SKIP, NULL);
+            if (b1)
+                set_check(w, CB1_LONG, CK_SKIP, NULL);
+        } else if (!b1) {
+            if (fwb_port(w, &r, K2M_CABLE_DIN, CB_PORT2, "echoed") < 0)
+                set_check(w, CB_PORT2, CK_FAIL, "nothing came back");
+        } else {
+            int loop = fwb_port(w, &r, K2M_CABLE_DIN, CB_PORT2, "round the cable");
+            if (loop < 0) {
+                wlog(w, "fw-B port 2: nothing came back: no cable from MIDI OUT to MIDI IN? The loop checks are skipped");
+                set_check(w, CB_PORT2, CK_SKIP, "nothing back: no cable?");
+                set_check(w, CB1_LONG, CK_SKIP, "no cable");
+            } else if (loop == 0 || r.failed)
+                set_check(w, CB1_LONG, CK_SKIP, NULL);
+            else
+                fwb_long(w, &r, CB1_LONG);
+        }
+        k2m_close(r.d);
+        wlog(w, "fw-B: MIDI interface released; the OS's driver was asked to bind again");
+    }
+    int session = r.d != NULL;
+    r.d = NULL;
+    /* The hold below stops the firmware under whatever the OS's driver is
+     * doing with it; give its probe time to finish first. */
+    nap(w, FWB_SETTLE_MS);
+    fwb_peek(w, f, i_peek, &r, b1, session);
+    k2_fx2_close(f);
+
+    /* The peek's release restarted the image: it must enumerate again. */
+    k2_fx2_info again;
+    f = clone_back(w, &at, bcd, i_again, &again);
+    if (!f)
+        return;
+    int driver2 = fwb_driver(w, f, -1, "after the restart");
+    if (driver == 1 && driver2 == 0)
+        set_check(w, i_again, CK_FAIL, "back, but no OS driver this time");
+    k2_fx2_close(f);
+}
+
 /* ---- load ---- */
 
 static void load_and_check(fw_worker *w)
@@ -1983,6 +2534,14 @@ static void load_and_check(fw_worker *w)
     static const char *const ee[] = {"RAM write test (256 B)", "Load + 16 KB verify",  "Peek: K2EE done",
                                      "EEPROM chip found",      "Dump checksum",        "Boot header (C2)",
                                      "Peek 2 = peek 1",        "Saved to file",        "Replug: stock is back"};
+    static const char *const b0[] = {"RAM write test (256 B)",   "Load + 16 KB verify",      "Comes back as USB-MIDI",
+                                     "Descriptors = the image's", "OS MIDI driver bound",     "Port 1 echo: note, SysEx",
+                                     "Port 2 echo: note, SysEx",  "Peek: K2B0, counters",     "Restarts after the peek",
+                                     "Replug: stock is back"};
+    static const char *const b1[] = {"RAM write test (256 B)",   "Load + 16 KB verify",      "Comes back as USB-MIDI",
+                                     "Descriptors = the image's", "OS MIDI driver bound",     "Port 1 echo: note, SysEx",
+                                     "Port 2 loop: note, SysEx",  "Port 2 loop: long SysEx",  "Peek: K2B1, DIN counters",
+                                     "Restarts after the peek",   "Replug: stock is back"};
     static const char *const plain[] = {"RAM write test (256 B)", "Load + 16 KB verify", "Replug: stock is back"};
     int ri = 0, li = 1, replug = 2; /* check indices of the RAM test, the load and the replug */
     int inputs = e->test == FW_TEST_M3 || e->test == FW_TEST_M4 || e->test == FW_TEST_M5 ||
@@ -1992,6 +2551,7 @@ static void load_and_check(fw_worker *w)
                 : e->test == FW_TEST_M4 ? 4
                                         : 3; /* for m3_checks */
     int clone = e->test == FW_TEST_M1 || e->test == FW_TEST_M2 || inputs;
+    int fwb = e->test == FW_TEST_B0 || e->test == FW_TEST_B1; /* fw-B: no stock to compare with */
     int ep1 = e->test == FW_TEST_M2 || inputs; /* compares EP1 with stock */
     char title[sizeof w->st.title];
     snprintf(title, sizeof title, "%s: %s", e->name, fw_test_name(e->test));
@@ -2031,6 +2591,12 @@ static void load_and_check(fw_worker *w)
         ri = C4_RAMTEST;
         li = C4_LOAD;
         replug = C5_REPLUG;
+    } else if (e->test == FW_TEST_B0) {
+        SET_CHECKS(w, title, b0);
+        replug = CB0_REPLUG;
+    } else if (e->test == FW_TEST_B1) {
+        SET_CHECKS(w, title, b1);
+        replug = CB1_REPLUG;
     } else
         SET_CHECKS(w, title, plain);
 
@@ -2043,8 +2609,8 @@ static void load_and_check(fw_worker *w)
         skip_from(w, 1);
         return;
     }
-    int bcd = clone ? image_bcd(&im) : -1;
-    if (clone && bcd < 0) {
+    int bcd = clone ? image_bcd(&im) : fwb ? fwb_image_bcd(&im) : -1;
+    if ((clone || fwb) && bcd < 0) {
         wlog(w, "no KORE 2 device descriptor in the image");
         set_check(w, 0, CK_FAIL, "image has no descriptor");
         skip_from(w, 1);
@@ -2057,10 +2623,13 @@ static void load_and_check(fw_worker *w)
         skip_from(w, 1);
         return;
     }
-    if (clone) {
-        /* The reference must be stock: a clone still running would compare with itself. */
+    if (clone || fwb) {
+        /* The reference must be stock: a clone still running would compare with
+         * itself. fw-B has no reference, but it is loaded through stock too:
+         * that is the path that was tested, and the replug check waits for
+         * stock to come back. */
         set_check(w, C1_STOCK, CK_RUN, NULL);
-        if (is_clone_bcd(before.bcd_device) || (before.bcd_device >> 8) == 0xB0) {
+        if (is_clone_bcd(before.bcd_device) || is_fwb_bcd(before.bcd_device)) {
             wlog(w, "the device reports bcdDevice 0x%04x, a %s image; replug it so stock runs", before.bcd_device,
                  is_clone_bcd(before.bcd_device) ? "fw-A" : "fw-B (midi/)");
             set_check(w, C1_STOCK, CK_FAIL, "clone running: replug first");
@@ -2068,6 +2637,8 @@ static void load_and_check(fw_worker *w)
             k2_fx2_close(f);
             return;
         }
+    }
+    if (clone) {
         read_descs(w, f, &stock, "stock");
         if (stock.dev_n != 18 || stock.cfg_n <= 0) {
             set_check(w, C1_STOCK, CK_FAIL, "read failed (see log)");
@@ -2138,6 +2709,10 @@ static void load_and_check(fw_worker *w)
                 m2_checks(w, &before, (unsigned)bcd, &stock, &stock_ep1);
             else
                 m3_checks(w, &before, (unsigned)bcd, &stock, &stock_ep1, level);
+        } else if (fwb) {
+            k2_fx2_close(f); /* it renumerates as 1209:0001 */
+            f = NULL;
+            fwb_checks(w, &before, (unsigned)bcd, &im, e->test == FW_TEST_B1);
         }
         if (!w->m5_replug) {
             arm_replug(w, replug);
@@ -2200,11 +2775,13 @@ static void job_peek(fw_worker *w)
             log_dbg_block(w, b);
         else if (!memcmp(b, "K2EE", 4))
             ee_log_status(w, b);
+        else if (!memcmp(b, "K2B", 3) && b[3] >= '0' && b[3] <= '9')
+            fwb_log_block(w, b);
         else if (running == FW_TEST_M0 || !memcmp(b, "K2M0", 4))
             wlog(w, "M0 layout: magic %s, boots %u, counter %lu", memcmp(b, "K2M0", 4) ? "MISSING" : "K2M0", b[4],
                  (unsigned long)le32(b + 8));
         if (running == FW_TEST_M1 || running == FW_TEST_M2 || running == FW_TEST_M3 || running == FW_TEST_M4 ||
-            running == FW_TEST_M5 || running == FW_TEST_M6)
+            running == FW_TEST_M5 || running == FW_TEST_M6 || running == FW_TEST_B0 || running == FW_TEST_B1)
             wlog(w, "the clone restarts after the peek and renumerates");
     }
     k2_fx2_close(f);

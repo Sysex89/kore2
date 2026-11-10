@@ -12,7 +12,7 @@
 #include <SDL3/SDL.h>
 
 typedef struct {
-    char dir[600];
+    char dir[600], dir2[600]; /* fw-A's images, and fw-B's ("" if none) */
     int enabled; /* live mode only */
     fw_entry list[FW_MAX];
     int n, sel;
@@ -24,7 +24,7 @@ typedef struct {
     Uint64 saved_until;    /* shown until this tick */
 } fwpanel;
 
-void fwpanel_init(fwpanel *p, const char *dir, int enabled);
+void fwpanel_init(fwpanel *p, const char *dir, const char *dir2, int enabled);
 /* Mouse events already converted to canvas coordinates. Returns 1 if used. */
 int fwpanel_event(fwpanel *p, fw_worker *w, const SDL_Event *e);
 void fwpanel_draw(SDL_Renderer *r, const fwpanel *p, const fw_status *s);

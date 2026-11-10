@@ -1,6 +1,10 @@
 /*
  * The fake KORE 2 (fake_dev.h). Built once per milestone: MILESTONE and the
- * FWA_* flags say which clone this copy runs; stock is the same in all.
+ * FWA_* flags say which clone this copy runs; stock is the same in all. With
+ * FWB (0, 1, ...) the clone is fw-B at that milestone instead: midi/common
+ * under gcc, whose headers then come first on the include path (they carry
+ * the names of fw/common's, and its fx2regs.h has all of fw/common's
+ * registers).
  */
 #define _GNU_SOURCE
 #include <pthread.h>
@@ -14,8 +18,17 @@
 
 #include "debug.h"
 #include "desc.h"
+#ifdef FWB
+#include "fx2regs.h"
+#include "umidi.h"
+#if FWB >= 1
+#include "din.h"
+void b1_pass(void); /* midi/b1/b1.c's main loop, one pass */
+#endif
+#else
 #include "ep1.h"
 #include "fx2regs.h"
+#endif
 #include "i2c.h"
 #include "usb.h"
 #if MILESTONE >= 3
@@ -117,6 +130,44 @@ static void clone_boot(void)
 static void clone_pass(void) {}
 
 static const fw_ops clone_fw = {"eedump", 0, clone_boot, clone_pass, NULL, NULL, NULL};
+#elif defined(FWB)
+/* the clone: fw-B. b0.c's main is cut into its start and one pass here; b1.c
+ * gives its own pass (b1_pass), the one its image runs. */
+static void clone_boot(void)
+{
+    memset(__start_fw_clone_bss, 0, (size_t)(__stop_fw_clone_bss - __start_fw_clone_bss));
+    CPUCS = CPUCS_24MHZ_CLKOUT;
+    debug_boot('0' + FWB);
+    usb_renumerate();
+    usb_ep_init();
+    umidi_init();
+#if FWB >= 1
+    din_init();
+#endif
+}
+
+static void clone_pass(void)
+{
+#if FWB >= 1
+    b1_pass();
+#else
+    uint8_t n;
+    if (usb_poll())
+        debug_setup();
+    for (n = 0; n < 32 && umidi_can_put() && umidi_get(); n++)
+        umidi_put(umidi_rx[0], umidi_rx[1], umidi_rx[2], umidi_rx[3]);
+    umidi_flush();
+    debug_state();
+#endif
+}
+
+static const fw_ops clone_fw = {"fw-B", FWB_BCD, clone_boot, clone_pass, NULL, NULL,
+#if FWB >= 1
+                                din_isr
+#else
+                                NULL
+#endif
+};
 #else
 /* the clone: m<MILESTONE>.c's main, cut into its start and one pass */
 static void clone_boot(void)
@@ -233,6 +284,25 @@ static uint8_t lcd_ram[8][132];
 static int lcd_page, lcd_col, lcd_on, lcd_arg;
 /* timer 0 */
 static long long timer_last_ns, timer_rem_ns;
+#ifdef FWB
+/* fw-B's MIDI endpoints, as the core double-buffers them: ep2[0] is the OUT
+ * packet in EP2FIFOBUF, ep2[1] the one waiting behind it; ep6[] are the IN
+ * packets waiting for the host, oldest first. */
+static uint8_t ep2[2][512], ep6[2][64];
+static int ep2_len[2], ep2_n, ep6_len[2], ep6_n;
+/* fw-B's UART: the byte on its way out of MIDI OUT, and when it is out */
+static int uart_leaving = -1;
+static long long uart_done_ns;
+#define UART_BYTE_NS 320000LL /* 10 bits at 31,250 baud */
+/* The OS's MIDI class driver, for fw-B's enumerations: it binds a moment
+ * after the configuration, holds both interfaces (as snd-usb-audio does, from
+ * the AudioControl one), and reads every IN packet while it holds the
+ * MIDIStreaming one. */
+static int kdrv[2], kdrv_due, kdrv_absent;
+static long kdrv_at;
+static unsigned kdrv_took; /* IN packets it read: a bench that left it bound loses its replies */
+#define KDRV_BIND_MS 300
+#endif
 
 static long long now_ns(void)
 {
@@ -410,6 +480,18 @@ void host_lcd_strobe(uint8_t ioc, uint8_t d)
  * the unit: after the loop SCON0 reads 54, not 50. */
 void host_uart_tx(uint8_t b)
 {
+#ifdef FWB
+    if (fw == &clone_fw) {
+        /* fw-B's ISR sends the next byte when TI says the last one is out, so
+         * a byte takes its time on the wire: uart() delivers TI (and, with the
+         * cable, the byte at MIDI IN) 320 us later. */
+        if (uart_leaving >= 0)
+            say("fw-B wrote SBUF0 while %02x was still leaving", uart_leaving);
+        uart_leaving = b;
+        uart_done_ns = now_ns() + UART_BYTE_NS;
+        return;
+    }
+#endif
     SCON0 |= SCON0_TI;
     if (midi_cable) {
         SBUF0 = b;
@@ -418,6 +500,94 @@ void host_uart_tx(uint8_t b)
     if ((IE & IE_EA) && (IE & IE_ES0) && fw && fw->uart_isr)
         fw->uart_isr();
 }
+
+#ifdef FWB
+/* fw-B starts a byte by setting TI by hand; the 8051 takes the interrupt at once. */
+void host_uart_kick(void)
+{
+    if ((IE & IE_EA) && (IE & IE_ES0) && fw && fw->uart_isr)
+        fw->uart_isr();
+}
+
+/* The byte on the wire is out: TI, and with the cable it is in at MIDI IN,
+ * stop bit and all. Then the interrupt. */
+static void uart(void)
+{
+    if (uart_leaving < 0 || now_ns() < uart_done_ns)
+        return;
+    SCON0 |= SCON0_TI;
+    if (midi_cable) {
+        SBUF0 = (uint8_t)uart_leaving;
+        SCON0 |= SCON0_RI | SCON0_RB8;
+    }
+    uart_leaving = -1;
+    if ((IE & IE_EA) && (IE & IE_ES0) && fw && fw->uart_isr)
+        fw->uart_isr();
+}
+
+/* ---- fw-B's MIDI endpoints (the hooks midi/common/fx2regs.h names) ---- */
+
+static void ep2_show(void)
+{
+    if (!ep2_n) {
+        EP2CS |= EPCS_EMPTY;
+        return;
+    }
+    memcpy(EP2FIFOBUF, ep2[0], (size_t)ep2_len[0]);
+    EP2BCH = (uint8_t)(ep2_len[0] >> 8);
+    EP2BCL = (uint8_t)ep2_len[0];
+    EP2CS &= (uint8_t)~EPCS_EMPTY;
+}
+
+/* The firmware gives the buffer it read back to the host; the next packet, if
+ * one waits, takes its place. After a FIFO reset it does this twice, which
+ * also drops whatever the host had sent before the reset, as the reset does. */
+void host_ep2_rearm(void)
+{
+    if (ep2_n) {
+        memcpy(ep2[0], ep2[1], sizeof ep2[0]);
+        ep2_len[0] = ep2_len[1];
+        ep2_n--;
+    }
+    ep2_show();
+    pthread_cond_broadcast(&cv);
+}
+
+void host_ep6_commit(uint8_t n)
+{
+    if (ep6_n == 2 || !n || n > 64 || n % 4) {
+        say("fw-B committed an EP6 packet of %u bytes with %d waiting", n, ep6_n);
+        return;
+    }
+    memcpy(ep6[ep6_n], EP6FIFOBUF, n);
+    ep6_len[ep6_n++] = n;
+    if (ep6_n == 2)
+        EP6CS |= EPCS_FULL;
+    pthread_cond_broadcast(&cv);
+}
+
+static void ep6_take(void)
+{
+    memcpy(ep6[0], ep6[1], sizeof ep6[0]);
+    ep6_len[0] = ep6_len[1];
+    ep6_n--;
+    EP6CS &= (uint8_t)~EPCS_FULL;
+}
+
+/* The OS's class driver: binds when due, and reads what the device sends. */
+static void kernel(void)
+{
+    if (kdrv_due && now_ms() >= kdrv_at) {
+        kdrv_due = 0;
+        kdrv[0] = kdrv[1] = 1;
+        pthread_cond_broadcast(&cv);
+    }
+    if (kdrv[1] && ep6_n) {
+        ep6_take();
+        kdrv_took++;
+    }
+}
+#endif
 
 /* ---- the core ---- */
 
@@ -432,6 +602,11 @@ static void reset_core(void)
     out_len = -1;
     timer_last_ns = now_ns();
     timer_rem_ns = 0;
+#ifdef FWB
+    ep2_n = ep6_n = 0;
+    EP2CS = EPCS_EMPTY;
+    uart_leaving = -1;
+#endif
 }
 
 /* What the RAM holds, by the device descriptor in it (bcdDevice). */
@@ -449,6 +624,19 @@ static const fw_ops *image_in_ram(void)
                 "device stays silent", bcd, MILESTONE, clone_fw.bcd);
             return NULL;
         }
+#ifdef FWB
+    /* fw-B's device descriptor: class 0, 1209:0001 (midi/common/desc.c) */
+    static const uint8_t headb[12] = {0x12, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x40, 0x09, 0x12, 0x01, 0x00};
+    for (int a = 0; a + 14 <= 0x4000; a++)
+        if (!memcmp(fx2_xdata + a, headb, sizeof headb)) {
+            unsigned bcd = fx2_xdata[a + 12] | fx2_xdata[a + 13] << 8;
+            if (bcd == clone_fw.bcd)
+                return &clone_fw;
+            say("RAM holds a fw-B image with bcdDevice 0x%04x; this build runs stock and B%d (0x%04x) only, so the "
+                "device stays silent", bcd, FWB, clone_fw.bcd);
+            return NULL;
+        }
+#endif
 #ifdef EEDUMP
     if (memmem(fx2_xdata, 0x4000, EE_IMAGE_ID, strlen(EE_IMAGE_ID)))
         return &clone_fw; /* the dumper has no descriptor: it is known by its id string */
@@ -571,6 +759,10 @@ static void *device_main(void *arg)
                 on_bus = plugged && !(USBCS & USBCS_DISCON) && !held;
                 if (on_bus && left_bus)
                     gen++;
+#ifdef FWB
+                if (left_bus)
+                    kdrv[0] = kdrv[1] = kdrv_due = 0; /* a driver goes with the device it was bound to */
+#endif
                 long t = now_ms();
                 next_io_beat = t + 1000;
                 next_analog_beat = t + 1180;
@@ -587,6 +779,12 @@ static void *device_main(void *arg)
         service_ep1();
         panel();
         interrupts();
+#ifdef FWB
+        if (fw == &clone_fw) {
+            uart();
+            kernel();
+        }
+#endif
         pthread_cond_broadcast(&cv);
         pthread_mutex_unlock(&mu);
         struct timespec nap = {0, 20000};
@@ -735,6 +933,12 @@ unsigned fdev_attach(void)
                 memcpy(dev_desc, d, sizeof d);
                 address++;
                 enum_done = g;
+#ifdef FWB
+                if (fw == &clone_fw && !kdrv_absent) { /* a USB-MIDI class device: the OS's driver takes it shortly */
+                    kdrv_due = 1;
+                    kdrv_at = now_ms() + KDRV_BIND_MS;
+                }
+#endif
             } else if (alive(g))
                 say("the %s firmware did not answer its enumeration (%d)", fw ? fw->name : "?", n);
             pthread_cond_broadcast(&cv);
@@ -808,6 +1012,128 @@ int fdev_bulk_in(unsigned g, uint8_t *p, int cap, unsigned timeout_ms)
     return rc;
 }
 
+#ifdef FWB
+int fdev_midi_out(unsigned g, const uint8_t *p, int n, unsigned timeout_ms)
+{
+    pthread_mutex_lock(&mu);
+    long long end = deadline(timeout_ms);
+    while (alive(g) && ep2_n == 2 && !(EP2CS & EPCS_STALL) && now_ns() < end)
+        wait_until(end);
+    int rc;
+    if (!alive(g) || fw != &clone_fw)
+        rc = FDEV_E_NO_DEVICE;
+    else if (EP2CS & EPCS_STALL)
+        rc = FDEV_E_PIPE;
+    else if (ep2_n == 2)
+        rc = FDEV_E_TIMEOUT;
+    else {
+        rc = n > 512 ? 512 : n;
+        memcpy(ep2[ep2_n], p, (size_t)rc);
+        ep2_len[ep2_n++] = rc;
+        if (ep2_n == 1)
+            ep2_show();
+    }
+    pthread_mutex_unlock(&mu);
+    return rc;
+}
+
+int fdev_midi_in(unsigned g, uint8_t *p, int cap, unsigned timeout_ms)
+{
+    pthread_mutex_lock(&mu);
+    long long end = deadline(timeout_ms);
+    while (alive(g) && !ep6_n && !(EP6CS & EPCS_STALL) && now_ns() < end)
+        wait_until(end);
+    int rc;
+    if (!alive(g) || fw != &clone_fw)
+        rc = FDEV_E_NO_DEVICE;
+    else if (EP6CS & EPCS_STALL)
+        rc = FDEV_E_PIPE;
+    else if (!ep6_n)
+        rc = FDEV_E_TIMEOUT;
+    else {
+        rc = ep6_len[0] <= cap ? ep6_len[0] : FDEV_E_OVERFLOW; /* a packet larger than the buffer is lost */
+        if (rc > 0)
+            memcpy(p, ep6[0], (size_t)rc);
+        ep6_take();
+    }
+    pthread_mutex_unlock(&mu);
+    return rc;
+}
+
+int fdev_kdriver(unsigned g, int iface)
+{
+    pthread_mutex_lock(&mu);
+    int rc = !alive(g) ? FDEV_E_NO_DEVICE : iface >= 0 && iface < 2 && fw == &clone_fw ? kdrv[iface] : 0;
+    pthread_mutex_unlock(&mu);
+    return rc;
+}
+
+int fdev_kdriver_detach(unsigned g, int iface)
+{
+    pthread_mutex_lock(&mu);
+    int rc = !alive(g) ? FDEV_E_NO_DEVICE : iface >= 0 && iface < 2 && fw == &clone_fw && kdrv[iface] ? 0 : FDEV_E_NOT_FOUND;
+    if (!rc)
+        kdrv[iface] = 0; /* from interface 0, the driver keeps interface 1 claimed, as snd-usb-audio does */
+    pthread_mutex_unlock(&mu);
+    return rc;
+}
+
+int fdev_kdriver_attach(unsigned g, int iface, int midi_free)
+{
+    pthread_mutex_lock(&mu);
+    int rc = 0;
+    if (!alive(g))
+        rc = FDEV_E_NO_DEVICE;
+    else if (fw != &clone_fw || iface < 0 || iface > 1 || kdrv[iface])
+        rc = FDEV_E_BUSY;
+    else if (iface == 0 && !kdrv_absent) { /* the class driver's probe: the AudioControl interface, and the other through it */
+        kdrv[0] = 1;
+        if (midi_free)
+            kdrv[1] = 1;
+    } /* nothing matches the MIDIStreaming interface by itself: it stays free */
+    pthread_mutex_unlock(&mu);
+    return rc;
+}
+
+unsigned fdev_kdriver_took(void)
+{
+    pthread_mutex_lock(&mu);
+    unsigned n = kdrv_took;
+    pthread_mutex_unlock(&mu);
+    return n;
+}
+
+void fdev_no_class_driver(void) { kdrv_absent = 1; }
+#else
+int fdev_midi_out(unsigned g, const uint8_t *p, int n, unsigned timeout_ms)
+{
+    (void)g, (void)p, (void)n, (void)timeout_ms;
+    return FDEV_E_IO;
+}
+int fdev_midi_in(unsigned g, uint8_t *p, int cap, unsigned timeout_ms)
+{
+    (void)g, (void)p, (void)cap, (void)timeout_ms;
+    return FDEV_E_IO;
+}
+int fdev_kdriver(unsigned g, int iface)
+{
+    (void)g, (void)iface;
+    return 0;
+}
+int fdev_kdriver_detach(unsigned g, int iface)
+{
+    (void)g, (void)iface;
+    return FDEV_E_NOT_FOUND;
+}
+int fdev_kdriver_attach(unsigned g, int iface, int midi_free)
+{
+    (void)g, (void)iface, (void)midi_free;
+    return FDEV_E_NOT_FOUND;
+}
+unsigned fdev_kdriver_took(void) { return 0; }
+void fdev_no_class_driver(void) {}
+#endif
+
 /* ---- the person's side ---- */
 
 void fdev_replug(void)
@@ -816,6 +1142,9 @@ void fdev_replug(void)
     plugged = 0;
     on_bus = 0;
     fw = NULL;
+#ifdef FWB
+    kdrv[0] = kdrv[1] = kdrv_due = 0;
+#endif
     replug_at = now_ms() + 800;
     pthread_cond_broadcast(&cv);
     pthread_mutex_unlock(&mu);

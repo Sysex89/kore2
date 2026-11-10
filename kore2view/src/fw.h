@@ -9,6 +9,9 @@
  * config), which NI's own host sends on every connect; for M5 also 08 (the
  * LCD: NI's init and one picture). Never the EEPROM: the EE image reads it
  * (fw/eedump), and the bench only peeks the result. A replug restores stock.
+ * For fw-B (midi/, a USB-MIDI class device) it also sends MIDI: a note on and
+ * off and SysExes with the development ID 7D, to both ports; with a cable from
+ * MIDI OUT to MIDI IN the second port's go out of the jack and come back.
  */
 #ifndef FW_H
 #define FW_H
@@ -29,6 +32,8 @@ typedef enum {
     FW_TEST_M5,   /* fw/m5: as M4, plus 08, the splash and a picture sent by the host, both judged by the person (M5) */
     FW_TEST_M6,   /* fw/m6: as M5, plus 06/07 compared with stock's, and MIDI OUT looped to MIDI IN if a cable is there (M6) */
     FW_TEST_EEDUMP, /* fw/eedump: the U101 EEPROM read into RAM by the image, peeked twice, decoded and saved (EE) */
+    FW_TEST_B0,   /* midi/b0: fw-B enumerates as USB-MIDI, the OS's class driver binds, both ports echo (midi/MILESTONES.md B0) */
+    FW_TEST_B1,   /* midi/b1: as B0, with port 2 through the 5-pin jacks and a cable from MIDI OUT to MIDI IN (B1) */
 } fw_test;
 
 typedef struct {
@@ -42,6 +47,9 @@ typedef struct {
 
 /* Fills out[] with the *.ihx files in dir, sorted by name. Returns the count. */
 int fw_scan(const char *dir, fw_entry *out, int max);
+/* The same over two directories (fw-A's images, then fw-B's), each sorted by
+ * name; dir2 may be NULL or missing. */
+int fw_scan2(const char *dir, const char *dir2, fw_entry *out, int max);
 const char *fw_test_name(fw_test t);
 
 typedef enum { CK_WAIT, CK_RUN, CK_PASS, CK_FAIL, CK_SKIP } ck_state;

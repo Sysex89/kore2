@@ -6,7 +6,7 @@ CFLAGS  ?= -Wall -Wextra -O2
 CFLAGS  += -I../libkore2/include $(shell pkg-config --cflags sdl3)
 LIBS    := ../libkore2/libkore2.a $(shell pkg-config --libs sdl3) $(shell pkg-config --libs libusb-1.0 2>/dev/null || echo -lusb-1.0) -lm
 SRC     := src/main.c src/source.c src/layout.c src/ui.c src/draw.c src/fw.c src/fwpanel.c src/x11guard.c
-HDR     := $(wildcard src/*.h) ../libkore2/include/kore2.h ../libkore2/include/kore2_fx2.h
+HDR     := $(wildcard src/*.h) ../libkore2/include/kore2.h ../libkore2/include/kore2_fx2.h ../libkore2/include/kore2_midi.h
 
 all: kore2view
 
@@ -92,6 +92,49 @@ bench-ee: build/bench_ee
 	@./build/bench_ee --log build/bench-ee.log > build/bench-ee.out 2>&1; rc=$$?; \
 		sed -n '/^checks:/,$$p' build/bench-ee.out; exit $$rc
 
+# fw-B (midi/): no stock-clone pairing either. The clone is midi/common under
+# gcc at milestone B<N> (B1 with midi/b1/b1.c's own main-loop pass), a USB-MIDI
+# device on 1209:0001 that the fake's class driver binds to; stock is the same
+# fw/common copy as above, for the load and the replug. midi/common's headers
+# go first on the include path: they carry the names of fw/common's.
+MIDC       := ../midi/common
+MIDC_H     := $(wildcard $(MIDC)/*.h)
+FWB_FLAGS  := -std=gnu11 -O1 -g -Wall -Wextra -DFX2_HOST_TEST -I$(MIDC)
+FWB_SRC_0  := $(addprefix $(MIDC)/,usb.c desc.c umidi.c debug.c)
+FWB_SRC_1  := $(FWB_SRC_0) $(MIDC)/din.c ../midi/b1/b1.c
+BENCH_BS   := 0 1
+
+define BENCHB_template
+build/fake/cloneB$(1).o: $$(FWB_SRC_$(1)) $(MIDC_H)
+	mkdir -p build/fake/cloneB$(1)
+	for f in $$(FWB_SRC_$(1)); do $$(CC) $$(FWB_FLAGS) -DFWB_BCD=0xB00$(1) -c -o build/fake/cloneB$(1)/$$$$(basename $$$$f .c).o $$$$f || exit 1; done
+	ld -r -o build/fake/cloneB$(1)/all.o $$(patsubst %.c,build/fake/cloneB$(1)/%.o,$$(notdir $$(FWB_SRC_$(1))))
+	objcopy --rename-section .bss=fw_clone_bss build/fake/cloneB$(1)/all.o $$@
+
+build/bench_b$(1): $(BENCH_SRC) $(HDR) $(FAKE_DEPS) $(MIDC_H) build/fake/cloneB$(1).o build/fake/stock.o ../libkore2/libkore2.a
+	$$(CC) $$(FWB_FLAGS) -DFWB=$(1) -DFWB_BCD=0xB00$(1) -DMILESTONE=0 -I$(FWC) -I../libkore2/include -c -o build/fake/fake_devB$(1).o tests/fake_dev.c
+	$$(CC) $$(CFLAGS) -DFWB=$(1) -DMILESTONE=0 -o $$@ $(BENCH_SRC) build/fake/fake_devB$(1).o build/fake/cloneB$(1).o \
+		build/fake/stock.o ../libkore2/libkore2.a $$(shell pkg-config --libs sdl3) -lpthread -lm
+
+bench-b$(1): build/bench_b$(1)
+	@./build/bench_b$(1) --log build/bench-b$(1).log > build/bench-b$(1).out 2>&1; rc=$$$$?; \
+		sed -n '/^checks:/,$$$$p' build/bench-b$(1).out; exit $$$$rc
+endef
+$(foreach b,$(BENCH_BS),$(eval $(call BENCHB_template,$(b))))
+
+# B1 without the cable from MIDI OUT to MIDI IN: port 2's loop must be skipped.
+bench-b1-nocable: build/bench_b1
+	@./build/bench_b1 --no-cable --log build/bench-b1-nocable.log > build/bench-b1-nocable.out 2>&1; rc=$$?; \
+		sed -n '/^checks:/,$$p' build/bench-b1-nocable.out; exit $$rc
+
+# An OS with no MIDI class driver: "OS MIDI driver bound" must fail, and the rest still pass.
+bench-b0-nodriver: build/bench_b0
+	@./build/bench_b0 --no-driver --log build/bench-b0-nodriver.log > build/bench-b0-nodriver.out 2>&1; rc=$$?; \
+		sed -n '/^checks:/,$$p' build/bench-b0-nodriver.out; exit $$rc
+
+midi-images: FORCE
+	$(MAKE) -C ../midi all
+
 # The person answering STOP (M5: the three questions must fail), and M6 without the MIDI cable.
 bench-m5-stop: build/bench_m5
 	@./build/bench_m5 --stop --log build/bench-m5-stop.log > build/bench-m5-stop.out 2>&1; rc=$$?; \
@@ -104,10 +147,13 @@ fw-images: FORCE
 	$(MAKE) -C ../fw all
 
 # Every run; a minute or two of real time each, so run them side by side: make -j8 bench
-bench: fw-images
-	$(MAKE) $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable bench-ee
+bench: fw-images midi-images
+	$(MAKE) $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable bench-ee \
+		$(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b0-nodriver
 
 clean:
-	rm -f kore2view build/bench_m? build/bench_ee build/bench-m* build/bench-ee* build/fake/*.o build/fake/stock/* build/fake/clone*/*
+	rm -f kore2view build/bench_m? build/bench_b? build/bench_ee build/bench-m* build/bench-b* build/bench-ee* \
+		build/fake/*.o build/fake/stock/* build/fake/clone*/*
 
-.PHONY: all clean FORCE bench fw-images $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable bench-ee
+.PHONY: all clean FORCE bench fw-images midi-images $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable \
+	bench-ee $(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b0-nodriver

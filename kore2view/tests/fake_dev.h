@@ -1,6 +1,7 @@
 /*
  * The fake KORE 2 behind fake_usb.c: an FX2 core model (0xA0 RAM access and
- * CPUCS in "hardware", EP0 and EP1 through the registers fw/common polls),
+ * CPUCS in "hardware", EP0 and EP1 through the registers fw/common polls, and
+ * for fw-B EP2 and EP6 through the hooks midi/common names),
  * the panel PSoCs, the LCD controller and the MIDI port, with fw/common's own
  * code as the firmware. Two copies of it run, one at a time, as the real
  * device would:
@@ -11,7 +12,9 @@
  *           clone agree wherever the clone is right. No splash, no debug block.
  *   clone   fw/common at the milestone under test (MILESTONE, FWA_*), the
  *           code its image was built from, started when the bench releases
- *           the 8051 with that image's descriptor in RAM.
+ *           the 8051 with that image's descriptor in RAM. In a build with FWB
+ *           it is fw-B instead (midi/common at milestone FWB), a USB-MIDI
+ *           device on 1209:0001 that the OS's class driver binds to.
  *
  * A device thread runs the firmware's main-loop passes and delivers its
  * interrupts between them. Every call takes the model's lock.
@@ -24,8 +27,10 @@
 /* libusb's error codes (fake_usb.c checks they match) */
 #define FDEV_E_IO (-1)
 #define FDEV_E_NO_DEVICE (-4)
+#define FDEV_E_NOT_FOUND (-5)
 #define FDEV_E_BUSY (-6)
 #define FDEV_E_TIMEOUT (-7)
+#define FDEV_E_OVERFLOW (-8)
 #define FDEV_E_PIPE (-9)
 
 /* Plugs the device in, running stock. cable: a cable from MIDI OUT to MIDI IN. */
@@ -46,6 +51,21 @@ int fdev_control(unsigned gen, uint8_t type, uint8_t req, uint16_t value, uint16
                  uint16_t len, unsigned timeout_ms);
 int fdev_bulk_out(unsigned gen, const uint8_t *p, int n, unsigned timeout_ms);
 int fdev_bulk_in(unsigned gen, uint8_t *p, int cap, unsigned timeout_ms);
+/* fw-B's MIDI endpoints (builds with FWB; elsewhere they fail): one packet of
+ * up to 512 bytes to EP2 OUT, which waits while both of its buffers are full;
+ * one packet from EP6 IN. */
+int fdev_midi_out(unsigned gen, const uint8_t *p, int n, unsigned timeout_ms);
+int fdev_midi_in(unsigned gen, uint8_t *p, int cap, unsigned timeout_ms);
+/* The OS's MIDI class driver, which binds to fw-B about 300 ms after each
+ * enumeration: whether it holds interface 0 (AudioControl) or 1
+ * (MIDIStreaming); a detach of one interface; and an attach, which probes as
+ * the real one does: from interface 0 it binds that and takes interface 1 if
+ * midi_free, and nothing binds interface 1 by itself. */
+int fdev_kdriver(unsigned gen, int iface);
+int fdev_kdriver_detach(unsigned gen, int iface);
+int fdev_kdriver_attach(unsigned gen, int iface, int midi_free);
+unsigned fdev_kdriver_took(void); /* IN packets the class driver read while it held interface 1 */
+void fdev_no_class_driver(void);  /* before fdev_start: an OS with no MIDI class driver, which never binds */
 
 /* ---- the person's side (bench.c) ---- */
 

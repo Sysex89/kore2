@@ -5,7 +5,8 @@
  *   kore2view [--detach]                    live device (17cc:4712)
  *   kore2view --replay FILE [--speed X]     a `kore2ctl record` file, no device needed
  *   --fw-dir DIR                            where the LOAD dropdown looks for *.ihx
- *                                           (default: fw/build next to this checkout)
+ *                                           (default: fw/build and midi/build next to
+ *                                           this checkout: fw-A's images, then fw-B's)
  *   --screenshot OUT.bmp [--after SECONDS]  save one frame and exit (for testing)
  *
  * The firmware column (live mode) can write the device's RAM through 0xA0, and
@@ -31,7 +32,7 @@ static void usage(const char *a0)
             "       add --screenshot OUT.bmp [--after SECONDS] to save one frame and exit\n"
             "  --detach  detach snd-usb-caiaq while the device is open (live mode)\n"
             "  --ids     start with raw bit/knob/analog ids shown under each widget\n"
-            "  --fw-dir DIR  firmware images for the LOAD dropdown (default fw/build)\n",
+            "  --fw-dir DIR  firmware images for the LOAD dropdown (default fw/build and midi/build)\n",
             a0, a0);
 }
 
@@ -41,15 +42,16 @@ static int is_dir(const char *p)
     return SDL_GetPathInfo(p, &i) && i.type == SDL_PATHTYPE_DIRECTORY;
 }
 
-/* fw/build relative to the executable (kore2view/kore2view in the checkout),
- * then to the working directory. Falls back to the first for display. */
-static void default_fw_dir(char *out, size_t cap)
+/* <tree>/build ("fw" or "midi") relative to the executable (kore2view/kore2view
+ * in the checkout), then to the working directory. Falls back to the first
+ * for display. */
+static void default_fw_dir(char *out, size_t cap, const char *tree)
 {
     const char *base = SDL_GetBasePath();
     char c[3][600];
-    snprintf(c[0], sizeof c[0], "%s../fw/build", base ? base : "./");
-    snprintf(c[1], sizeof c[1], "fw/build");
-    snprintf(c[2], sizeof c[2], "../fw/build");
+    snprintf(c[0], sizeof c[0], "%s../%s/build", base ? base : "./", tree);
+    snprintf(c[1], sizeof c[1], "%s/build", tree);
+    snprintf(c[2], sizeof c[2], "../%s/build", tree);
     for (int i = 0; i < 3; i++)
         if (is_dir(c[i])) {
             SDL_strlcpy(out, c[i], cap);
@@ -102,16 +104,18 @@ int main(int argc, char **argv)
     }
     opts.mode = replay ? "REPLAY" : "LIVE";
 
-    char dir[600];
+    char dir[600], dir2[600] = "";
     if (fw_dir)
         SDL_strlcpy(dir, fw_dir, sizeof dir);
-    else
-        default_fw_dir(dir, sizeof dir);
+    else {
+        default_fw_dir(dir, sizeof dir, "fw");
+        default_fw_dir(dir2, sizeof dir2, "midi");
+    }
     fw_worker *fw = fw_create();
     fw_set_source(fw, src);
     static fwpanel fwp;
     static fw_status fws;
-    fwpanel_init(&fwp, dir, !replay && fw);
+    fwpanel_init(&fwp, dir, dir2, !replay && fw);
 
     int rc = 0, running = 1;
     Uint64 start = SDL_GetTicks(), last = start;
