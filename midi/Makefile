@@ -28,8 +28,9 @@ CFLAGS ?= -Wall -Wextra -O1 -g
 
 COMMON_B0 = common/usb.c common/desc.c common/delay.c common/umidi.c common/debug.c
 COMMON_B1 = $(COMMON_B0) common/din.c
+COMMON_B2 = $(COMMON_B1) common/i2c.c common/knob.c common/map.c common/panel.c
 COMMON_H = $(wildcard common/*.h)
-MILESTONES = b0 b1
+MILESTONES = b0 b1 b2
 
 all: $(patsubst %,build/%.ihx,$(MILESTONES))
 
@@ -54,6 +55,7 @@ build/$(1).ihx: $$($(1)_REL)
 endef
 $(eval $(call image,b0,0,B0))
 $(eval $(call image,b1,1,B1))
+$(eval $(call image,b2,2,B2))
 
 # Host tests: the C under gcc against a mock register file (FX2_HOST_TEST).
 build/test_usb: tests/test_usb.c common/usb.c common/desc.c $(COMMON_H) | build
@@ -64,17 +66,32 @@ TEST_DIN_C = tests/test_din.c b1/b1.c common/din.c common/umidi.c common/usb.c c
 build/test_din: $(TEST_DIN_C) tests/model.h $(COMMON_H) | build
 	$(CC) $(CFLAGS) -DFX2_HOST_TEST -Icommon -o $@ $(TEST_DIN_C)
 
-test: build/test_usb build/test_umidi build/test_din
+# The knob decode against libkore2's (the double version, NI's host code) on
+# the tester's captures; the panel with b2/b2.c's main-loop pass, a model of
+# the I2C controller and the three PSoC blocks, and libkore2's map.
+K2 = ../libkore2
+build/test_knob: tests/test_knob.c common/knob.c $(K2)/src/kore2_knob.c $(COMMON_H) | build
+	$(CC) $(CFLAGS) -DFX2_HOST_TEST -Icommon -I$(K2)/include -o $@ tests/test_knob.c common/knob.c $(K2)/src/kore2_knob.c -lm
+TEST_PANEL_C = tests/test_panel.c b2/b2.c common/panel.c common/i2c.c common/knob.c common/map.c common/din.c \
+	common/umidi.c common/usb.c common/desc.c common/debug.c
+TEST_PANEL_K2 = $(K2)/src/kore2_map.c $(K2)/src/kore2_proto.c $(K2)/src/kore2_knob.c
+build/test_panel: $(TEST_PANEL_C) $(TEST_PANEL_K2) tests/model.h $(COMMON_H) $(K2)/include/kore2_midi.h | build
+	$(CC) $(CFLAGS) -DFX2_HOST_TEST -Icommon -I$(K2)/include -o $@ $(TEST_PANEL_C) $(TEST_PANEL_K2) -lm
+
+test: build/test_usb build/test_umidi build/test_din build/test_knob build/test_panel
 	./build/test_usb
 	./build/test_umidi
 	./build/test_din
+	./build/test_knob ../captures
+	./build/test_panel ../captures
 
 # The real image in SDCC's 8051 simulator (needs s51 from the sdcc package).
-sim: build/b0.ihx build/b1.ihx
+sim: build/b0.ihx build/b1.ihx build/b2.ihx
 	python3 -I tests/sim_b0.py build/b0.ihx build/b0/b0.rst
 	python3 -I tests/sim_b1.py build/b1.ihx build/b1/b1.rst
+	python3 -I tests/sim_b2.py build/b2.ihx build/b2/b2.rst
 
 clean:
-	rm -f build/*.ihx build/test_* build/b0/* build/b1/*
+	rm -f build/*.ihx build/test_* build/b0/* build/b1/* build/b2/*
 
 .PHONY: all test sim clean

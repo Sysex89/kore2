@@ -32,6 +32,8 @@
  *   0x6F  no_port        the host's events for a cable with no port (255)
  *   0x70  din_rx_last    the last 8 bytes received; slot din_rx_bytes & 7 is next
  *   0x78  din_tx_last    the last 8 bytes sent; slot din_tx_bytes & 7 is next
+ * From layout 3 (B2) on, the panel's part follows, 0x80..0xCF: panel.h, which
+ * also marks the block as layout 3 (B0 and B1 stay layout 2).
  * All u16 little-endian.
  */
 #ifndef FWB_DEBUG_H
