@@ -16,8 +16,9 @@ fw-A is finished as a clone of stock, and now serves as the parity baseline and 
 Copied so far:
 - B0, from `adf55b4`: `fx2regs.h` (extended with EP2 and EP6), `delay.c`, and `usb.c`'s EP0 core (adapted: two interfaces, EP2/EP6).
 - B1, from `adf55b4`: `fw/common/midi.c`'s UART setup and the receive half of its ISR, in `common/din.c`.
+- B2, from `19e6921`: `fw/common/i2c.c`'s read (`common/i2c.c`, with every wait bounded) and `fw/common/inputs.c`'s interrupt handlers, port setup and block reads (in `common/panel.c`). The knob decode (`common/knob.c`) is a fixed-point port of libkore2's `kore2_knob.c` at the same commit.
 
-Later milestones copy the I2C, input, output, LCD and drawing code when they need it.
+Later milestones copy the output, LCD and drawing code when they need it.
 
 ## What stays as in fw-A
 
@@ -43,6 +44,9 @@ Later milestones copy the I2C, input, output, LCD and drawing code when they nee
 | B0, as tested (`0f7696f`) | 3,036 B | 0 (debug block only) |
 | B0, rebuilt with B1's common code | 2,957 B | 0 |
 | B1 | 4,413 B | 431 B (the DIN rings) |
+| B2 | 9,724 B | 711 B |
+
+B2 is larger than the 3 KB guessed above: the panel code is 3.0 KB and the knob decode 1.8 KB, mostly SDCC's code for state kept in XDATA, plus its 32-bit multiply. The Makefile's split gives code 12 KB (`0x0000..0x2FFF`), so 2.5 KB are left as it stands; XDATA has 2.8 KB spare that the split can hand over. B3 and B4 will need that, and a pass over `panel.c` for size.
 
 ## Milestones
 
@@ -100,7 +104,7 @@ Later milestones copy the I2C, input, output, LCD and drawing code when they nee
   - Steps 7 to 9 (no cable: nothing back; the debug block; the replug) were reported as passed by the owner without their output, so the DIN counters (dropped, stray, cut, framing, the ring's peak and the wait count) were not seen on the unit. The bench for fw-B (kore2view) should read them next time.
   - Found while recording: README.md gave the long SysEx as 2,002 bytes; it is 2,003.
 
-### The bench for fw-B (pieces 1 and 2 built and tested offline 2026-11-10, not yet on the unit; piece 3 planned, before B2; the owner, 2026-11-08)
+### The bench for fw-B (pieces 1 and 2 passed on the unit 2026-11-11 with B1; piece 3 built with B2 on 2026-11-11; the owner, 2026-11-08)
 
 B0 and B1 were tested with hand-run `amidi` commands (README.md), and it showed: of B1's nine steps, three were accepted without output and the DIN counters were never read. fw-A had kore2view's bench for all of this, and the owner wants the same for fw-B. B2's acceptance test ("every control sends the right message") is kore2view's picture lighting the right widget, so the bench comes first. Three pieces:
 
@@ -121,21 +125,64 @@ The fake-device harness (`make -C kore2view bench`) grows the same way: fw-B's `
 - **What only the unit can say.** Whether Linux reports a driver on interface 1 as well as 0; whether the detach and the attach behave as read; and the counters themselves (dropped, stray, cut, framing, the ring's peak, the waits), which no one has seen from the unit yet. The tester's steps are in the top README ("Test firmware B1"): `b1.ihx` with the cable, and once more without it.
 - **Piece 3 is next**, and its table is the owner's to review: fw-B's notes and CCs for every control, written on the host first.
 
-### B2: the controls send MIDI (planned)
+**On the unit, 2026-11-11 [passed]: `b1.ihx` on the bench, with the cable.** Saved log `kore2view-log-20261111-215449.txt` (local, not in git; the time is the tester's clock). All eleven checks passed, from stock (`0x0008`):
+- **Load and enumeration.** 4,383 bytes loaded and all 16 KB read back; back as `1209:0001`, `b0.01`, after 1,909 ms; the descriptors it answered with (18 + 133 bytes, 512-byte packets, four strings) equal the image's.
+- **The OS's driver: answered for the bind.** 100 ms after the enumeration Linux reported a driver on interface 0 and on interface 1, so `k2_fx2_driver_active` sees `snd-usb-audio` on both. The bench then took the interface and both ports worked, so the detach works as read. **Not shown:** that the attach in `k2m_close` brings the driver back. The log has the request, and the peek restarted the device a second later; the driver seen after that (0 ms on) bound to a fresh enumeration.
+- **Port 1** echoed the note on and off and the SysEx (6 + 8 bytes). **Port 2** carried the same round the cable, and the 2,003-byte SysEx came back unchanged in 665 ms, which is 3,010 bytes a second against the wire's 3,125.
+- **The DIN counters, seen for the first time.** Out of MIDI OUT 2,017 bytes in 673 events, in at MIDI IN 2,017 bytes in 673 events; dropped 0, stray 0, SysEx cut 0, framing errors 0; the receive ring's peak 7 of 255; an event waited for room in the send ring 1,918 times. The stream counted 678 events each way (5 on port 1, 673 on port 2), as the bench did. 29 SETUPs, 0 stalled, 2 bus resets, high speed.
+- **After the peek** it came back in 1,907 ms with the driver bound, and the replug brought stock back.
+- The run without the cable was not sent.
 
-Copy the I2C and input code (`fw/common/i2c.c`, `inputs.c`, M3) with the I2C waits bounded (A11's candidate: count the error and carry on). Port the knob decode to fixed point, tested against libkore2's double version on the recorded captures (`captures/`). A first map, for the owner's review at this milestone (channel 1):
+**Piece 3, built 2026-11-11 with B2 (below).** The map is in libkore2 0.9.0 (`kore2_map.c`, in `kore2_midi.h`): the table, `k2m_map_event` from a USB-MIDI event to the libkore2 event the same control gives under stock, and its inverse `k2m_map_make`. kore2view's live view (`source.c`) now reads fw-B from B2 on (`bcdDevice` `b0.02` and up) through `k2m_open` and that map, so the panel picture lights from MIDI as it does from caiaq reports. B0 and B1 are left alone: they only echo.
 
-| Control | Message |
-|---|---|
-| Knobs 1..8 | CC 16..23, relative (binary offset) |
-| Knob touches 1..8 | CC 24..31, 127 on touch, 0 on release |
-| Buttons | notes, one per button, velocity 127 on press, note off on release |
-| Wheel | one CC, relative |
-| Pedals and footswitches | CCs (which jack is which is C6, open) |
+### B2: the controls send MIDI (built and tested offline 2026-11-11, not yet on the unit)
+
+- **Scope.** Port 1, "Controls" (cable 0), carries the panel: every button, knob, touch, the wheel and the four rear jacks. It no longer echoes; what the host sends to it is counted and dropped until B3. Port 2 is the 5-pin jacks, as in B1. **The panel is only read:** B2 has no I2C write routine, and sends nothing to the LEDs, the config PSoC or the LCD. What it writes besides USB and the UART: the port directions and interrupt setup stock writes at its start, PE7 and PE0 as stock drives them, and timer 0.
+- **The map, for the owner's review** (channel 1; `libkore2/include/kore2_midi.h`, and the firmware's copy `common/map.c`):
+
+  | Control | Message |
+  |---|---|
+  | Knob 1..8 turned | CC 16..23, relative (binary offset): 64 + steps, clockwise above 64, at most 63 a message |
+  | Knob 1..8 touched | CC 24..31: 127 on touch, 0 on release |
+  | Wheel | CC 15, relative: 65 one click right, 63 one left |
+  | S1..S8 (the softkeys) | notes 36..43 |
+  | Control, Sound, F1, F2, Enter, Esc | notes 44..49 |
+  | Up, Down, Left, Right | notes 50..53 |
+  | Stop, Play, Rec, Listen | notes 54..57 |
+  | FS 1, FS 2 | CC 64, CC 66: the jack's raw reading as 0..127 |
+  | PEDAL 1, PEDAL 2 | CC 11, CC 4: likewise |
+
+  A button sends note on with velocity 127 and a real note off (`80`, velocity 0). IO bits 1 and 7 have no button behind them and send nothing; a change of either is counted. The choices that are mine and easy to change: the note numbers and their order, CC 15 for the wheel (undefined in MIDI, next to the knobs), and the standard pedal controllers for the jacks (sustain, sostenuto, expression, foot), which act on a synth without mapping. The jacks are raw: which is which, their range and their polarity are OPEN_QUESTIONS C6, and with nothing plugged in they read 0 and send nothing.
+- **Steps.** A knob step is libkore2's: 1/400 of a decode turn, clockwise positive on the unit (notes 10.6); about 750 steps a physical turn, if 10.6's lead holds. A fast turn is several messages (150 steps go as 63, 63, 24). A host that wants coarser steps divides.
+- **Code.** `common/i2c.c`, `knob.c`, `map.c`, `panel.c`, `b2/b2.c`.
+  - **The input path is fw-A's**, which is stock's: the PSoCs raise INT0 (IO block with PC3 high, analog with PC3 low) and INT1 (encoders), the handlers set flags, and the main loop reads one block per pass over I2C. Stock sends the block to the host raw; B2 decodes it.
+  - **Three changes from fw-A's path.** Every I2C wait is bounded: 10,000 polls, 24 ms in ucsim on the unit's clock, then STOP and `I2C_TIMEOUT`, counted (A11's candidate was an unbounded wait). A block whose read failed is not used. A block's flag is cleared before its read instead of after, so a change the PSoC signals during the read is read on the next pass; stock and fw-A lose that edge until the PSoC's next heartbeat, up to a second later, which for a note off would be a hanging note.
+  - **Buttons.** A press goes out at once. A release waits until the bit has stayed low for 20 ms, as libkore2 does on the host: one press in the captures bounced three times (notes 10.6). The clock is timer 0, free-running, read from TH0 (128 µs a step), as fw-A's splash clock.
+  - **Knobs.** NI's filter is integer and is copied. The decode is exact in integers: libkore2's terms have quarters and halves over a denominator of 55,000, so times 8 the position is an integer below 440,000 a turn, and a step is 1,100 units. The movement owed is kept as an exact sum. A knob whose pair has not changed takes a short path, and so does one whose change the filter turned down (the encoders' jitter), which were most of a block's cost when profiled in ucsim.
+  - **One difference from libkore2, at a tie.** When the sum owed is exactly half a step, libkore2 rounds a double that lies a hair to either side; B2 takes no step until the knob moves on. The two then differ by one step for a while and meet again.
+  - **A host that does not read.** While no program has the port open, EP6's two buffers fill and nothing more can be queued. Buttons, touches and jacks keep their state and send the difference when there is room, so a note on always gets its note off. Knob and wheel movement is kept only up to one message's worth meanwhile. While the device is not configured nothing is kept.
+  - **The first IO block and the first analog block are the baseline**: what is held or plugged in at the start sends nothing.
+  - **The debug block is layout 3**: the 0x80 bytes of layout 2, then the panel's part to 0xD0 (`common/panel.h`): interrupts and reads per block, I2C failures and timeouts, events queued per kind, bounces merged, the pins, and the last block of each kind.
+- **B0's and B1's images do not change**: md5 `5435cc89…` and `777ccf8e…` as before. `debug.c` and `umidi.c` are untouched; the panel's part of the debug block is `panel.c`'s own.
+- **RAM.** The 8051 has 120 directly addressed bytes and SDCC gives every function that calls another its own, so B2's first link failed for 21 bytes. The knob and panel state is in XDATA now, with the knob in hand copied to a fixed address. 157 bytes are left for the stack.
+- **Offline tests [done].**
+  - `make -C midi test`:
+    - `tests/test_knob.c` (407,145 checks). `knob_pos` equals libkore2's `k2_knob_decode` for all 65,536 raw pairs. Every encoder report of all twelve captures goes through both decoders, and so do synthetic turns (slow, fast, reversing, at rest with jitter, fast enough for the 200-step cap): the running totals are equal, or one apart with the firmware's sum at exactly half a step (90 of 138,008 samples). A knob resting on a tie sends nothing in 100 reports.
+    - `tests/test_panel.c` (12,845 checks) links `b2/b2.c` itself, with a model of the I2C controller and the three PSoCs. The firmware's tables against libkore2's; stock's port setup and the boot read; each of the 24 IO bits; the debounce, with the capture's bouncing press; touches, the wheel through its wrap, the jacks with their hysteresis; a jump split into three messages and eight events a pass; a host that does not read, and a device not configured; a NACK, a bus that never answers (the read gives up after its bound), a STOP that never clears, and an interrupt in the middle of a read; the debug block's offsets. Then **all twelve captures, block by block at their recorded times, through the firmware and through libkore2**: the same button, touch and wheel events in the same order, and the same steps per knob.
+    - Each of six deliberate breaks fails them: two notes swapped, no debounce, no unwrap through zero, the knob's sign, the wheel's sign, and the IO flag cleared after the read as stock does.
+  - `make -C libkore2 test`: `tests/test_map.c` (88 checks) holds the table once more, by the names printed on the panel.
+  - `make -C midi sim`: `tests/sim_b2.py` runs the real image in ucsim, the script playing the panel as `fw/tests/sim_m3.py` does (interrupts by TCON's flags, I2C stubbed at `i2c_read`'s entry). The three vectors; stock's port and interrupt setup; a press, and its release 159 steps of TH0 later (20 ms is 156); a touch and the wheel; 80 encoder blocks of `knob1.txt` against `analysis/knob_model.py`; the jacks; one read let through to the real code against a controller that never answers; the debug block. 38 checks. **Times, on the unit's clock:** a pass at rest takes 149 µs. The pass that handles an encoder block took 2.8 ms for the first block, where all eight knobs are decoded, and after that a median of 1.4 ms (longest 1.7 ms): a knob that turned costs about 450 µs, one whose bytes only jittered about 160 µs, one whose bytes are as they were 37 µs. The I2C read is stubbed there; on the unit 16 bytes at 100 kHz add about 1.7 ms to such a pass [computed, not measured]. The dead-bus read gave up after 24 ms.
+  - `make -C kore2view -j8 bench`: `bench-b2`, `bench-b2-nocable` and `bench-b2-fidget`, where the scripted person presses a button while asked to keep off: "Controls port: at rest" must fail, and the peek must still find the firmware's event count equal to what the bench read (eighteen runs in all). The fake's clone is `midi/common` at B2 with `b2.c`'s pass, on the fake's PSoCs and their heartbeats.
+- **On the bench (kore2view), twelve checks.** B1's, with two changes and one more:
+  - **Controls port: at rest** replaces the port 1 echo. A note on and off sent to port 1 must not come back, and for 3 s with nobody at the panel the port must stay silent: the PSoCs' heartbeats and the encoders' jitter must not become MIDI.
+  - **Peek: K2B2, panel reads** adds: 0 I2C failures; the IO block read at least twice and the analog block once (the heartbeats); the events the firmware queued equal to what the bench read on port 1; none cut, none for a bit with no button.
+  - **Controls send MIDI.** After the peek's restart the live view takes the device and reads its MIDI, and the tester presses a button, touches a knob, turns it and turns the wheel. As for M3, the check passes on one of each kind, and **the judgement that each control lights its own widget is the tester's**: that is B2's acceptance, and the same picture, table and names as under stock.
+- **Done when** the twelve checks pass on the unit and the tester reports each control lighting its own widget, clockwise turning the pointer clockwise, and the wheel's direction right.
+- **What only the unit can say.** Whether the 20 ms debounce and the earlier flag clear behave on the real PSoCs; whether anything is sent at rest (the captures say the filter holds the jitter); how the knobs feel at 400 steps a turn; and the I2C counters under fw-B.
 
 ### B3: LEDs (planned)
 
-Copy the output code (M4). The host's notes and CCs to the same numbers set the LEDs' brightness (0..127 to 0..63). Until the host sends any, a pressed button lights its own LED. The backlight comes on at start.
+Copy the output code (M4), with the I2C write bounded as B2's read is. The host's notes and CCs to the same numbers set the LEDs' brightness (0..127 to 0..63). Until the host sends any, a pressed button lights its own LED. The backlight comes on at start.
 
 ### B4: the LCD (planned)
 

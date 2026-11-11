@@ -1,15 +1,17 @@
 # kore2view's firmware bench against a fake KORE 2
 
-`make -C kore2view -j8 bench` runs the bench's checks (`src/fw.c`) for `fw/build/m2.ihx` to `m6.ihx`, for `eedump.ihx` and `safemode.ihx`, and for fw-B's `midi/build/b0.ihx` and `b1.ihx`, with no device: fifteen runs. The runs take about a minute in all, side by side, in real time. Each run prints its checklist and must end as expected. Every check must PASS, except in the negative scenarios:
+`make -C kore2view -j8 bench` runs the bench's checks (`src/fw.c`) for `fw/build/m2.ihx` to `m6.ihx`, for `eedump.ihx` and `safemode.ihx`, and for fw-B's `midi/build/b0.ihx`, `b1.ihx` and `b2.ihx`, with no device: eighteen runs. The runs take about a minute in all, side by side, in real time. Each run prints its checklist and must end as expected. Every check must PASS, except in the negative scenarios:
 - `bench-m5-stop`: the person answers STOP, so the three questions must FAIL.
 - `bench-m6-nocable`: no MIDI cable, so M6's loop must be skipped.
 - `bench-b1-nocable`: no MIDI cable, so B1's two loop checks must be skipped.
+- `bench-b2-nocable`: the same for B2; its controls check must still pass.
+- `bench-b2-fidget`: the person presses a button while B2's check asks for hands off, so "Controls port: at rest" must FAIL, and the peek must still find the firmware's event count equal to what the bench read.
 - `bench-b0-nodriver`: an OS with no MIDI class driver, so "OS MIDI driver bound" must FAIL and the rest still pass.
 - `bench-sm-nobackup`: no backup of U101 to load from, so SM's three rescue checks must be skipped.
 
 `bench-ee` runs the EE image (the U101 dump) against the fake's EEPROM: a 24C64 at `0x51` holding a made-up `C2` image with a serial that is no unit's. `fake_dev.c` runs `eedump_run()` as the image's boot and recognises the image by its id string, since it has no USB descriptor; the dump file it saves lands in `build/`.
 
-`bench-b0` and `bench-b1` run fw-B (`midi/`). The fake's clone is then `midi/common` under gcc (B1 with `midi/b1/b1.c`'s own main-loop pass), on `1209:0001`. The model adds:
+`bench-b0`, `bench-b1` and `bench-b2` run fw-B (`midi/`). The fake's clone is then `midi/common` under gcc (B1 and B2 with their own main-loop pass, `b1.c`'s and `b2.c`'s), on `1209:0001`. For B2 the clone reads the fake's PSoCs, with `fake_dev.c` as the I2C bus as it is for `fw/common` (so `midi/common/i2c.c` itself is `midi/tests/test_panel.c`'s to test), and the scripted person keeps off the panel while asked, then presses a button, touches and turns knob 1 and turns the wheel once the live view has the device over MIDI. The model adds:
 - **EP2 OUT and EP6 IN**, double-buffered as the FX2 core does it, through the hooks `midi/common/fx2regs.h` names. A host packet waits while both of EP2's buffers are full.
 - **The UART in real time.** A byte takes 320 µs on the wire, then TI is raised, and with the cable the byte arrives at MIDI IN with its stop bit. So the 2,003-byte SysEx takes about 0.7 s, and the send ring's backpressure and the receive ring fill as on the unit.
 - **The OS's MIDI class driver.** It binds 300 ms after each enumeration, holds both interfaces as `snd-usb-audio` does, and reads every IN packet while it holds the MIDIStreaming one. The run fails if the driver read any packet, which is what would happen to a bench that talked without detaching it. Detach and attach follow Linux as far as it is known here: detaching interface 0 leaves interface 1 claimed, an attach probes from interface 0, and nothing binds interface 1 alone.

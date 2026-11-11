@@ -18,7 +18,7 @@ Everything known about the device was learned by reading NI's driver installers 
 | `libkore2` | Decodes buttons, knobs, wheel and touch; pedals are passed through raw |
 | `kore2view` | Input mapping confirmed on the real unit; firmware test bench ran M0 on the unit |
 | `fw/` | First test image (M0) runs on the unit; M1 (USB enumeration) passes on the unit too; M2 (EP1 commands) passes on the unit, and the Linux driver accepts it; M3 (buttons, knobs, wheel, pedals) passes on the unit too: our firmware reads the panel and reports it as stock does; M4 (the panel lights and NI's startup sweep) passes on the unit too, and every light sits where the tables say; M5 (the display, with our firmware's own animated splash until the computer takes the display over) passes on the unit too; M6 (the MIDI jacks) passes on the unit, MIDI looped through a cable on both firmwares. EE, a tool image that reads the controller's boot EEPROM into RAM so each unit's original firmware can be backed up before anything is ever written, ran on the unit: the backup was read twice, identically, with no errors. SM, a test of the "safe mode" a firmware stored in the controller would need, is built and tested without a unit; it also rehearses a rescue by loading NI's firmware from that backup |
-| `midi/` | fw-B, a new firmware that makes the controller a standard USB-MIDI device, needing no NI driver: B0 (it enumerates as USB-MIDI and echoes what it receives) passed on the unit; B1 (the 5-pin MIDI jacks as a second port) passed on the unit too: a 2 KB SysEx went out of MIDI OUT and came back in through MIDI IN unchanged. Both now have their checks in the app's test bench, like the fw-A firmwares (built and tested without a unit; the tester's run is next) |
+| `midi/` | fw-B, a new firmware that makes the controller a standard USB-MIDI device, needing no NI driver: B0 (it enumerates as USB-MIDI and echoes what it receives) passed on the unit; B1 (the 5-pin MIDI jacks as a second port) passed on the unit too, and again on the app's test bench, which read the firmware's own counters: a 2 KB SysEx went out of MIDI OUT and came back in through MIDI IN with no byte lost; B2 (every button, knob, the wheel and the pedal jacks send MIDI notes and controllers) is built and tested without a unit, and the tester's run is next |
 
 **Safety.** The controller boots from a small EEPROM, and its panel runs on five PSoC chips. Nothing in this project writes either of them. Test firmware goes into the USB chip's RAM only, so **unplugging the controller always brings the original firmware back**.
 
@@ -50,7 +50,7 @@ Build, from the top of this folder (always build on the machine you run on):
 ```
 make -C kore2view        # the app (also builds libkore2)
 make -C fw               # the test firmware, fw/build/m0.ihx and m1.ihx
-make -C midi             # the USB-MIDI firmware, midi/build/b0.ihx and b1.ihx
+make -C midi             # the USB-MIDI firmware, midi/build/b0.ihx, b1.ihx and b2.ihx
 ```
 
 If `make -C fw` fails, copy the `.ihx` files you were sent into `fw/build/` instead.
@@ -91,6 +91,25 @@ SM tests an idea for later: a "safe mode" that would let a controller be rescued
 ### Hardware check with a multimeter (the boot chip and the jumper JP2)
 
 Separate from the tests above, and done with the controller unplugged: 17 resistance readings on the small boot chip and the jumper next to it. They tell us whether that chip can be written at all and what the jumper is for. The steps, the pin drawing and the table to fill in are in [`docs/multimeter-u101.md`](docs/multimeter-u101.md). The jumper stays on.
+
+### Test firmware B2 (the controls send MIDI)
+
+B2 is the first USB-MIDI firmware that does something you can play: every button sends a note, and every knob, the wheel and the pedal jacks send controllers. The app shows it on the same picture as always. The lights and the display stay dark: this firmware does not drive them yet. Close any music program that uses MIDI first.
+
+1. Plug the MIDI cable from the controller's **MIDI OUT** to its own **MIDI IN**, as for B1.
+2. Pull, then `make -C kore2view && make -C midi`, run `sudo ./kore2view --detach`, pick `b2.ihx` in the dropdown and click LOAD twice.
+3. **Hands off the controller** for about 15 seconds, while the top line says so. One check listens for 3 seconds and fails if anything moves.
+4. When the top line asks, press a button, touch a knob, turn it, and turn the wheel. The line "Controls send MIDI" turns to **PASS**.
+5. Now the part only you can judge. Try **every** control, one at a time, and watch the picture:
+   - each button lights its own button in the picture, and goes out when you let go (no flicker, none left lit);
+   - each knob shows its ring when touched and turns its pointer the way you turn it;
+   - the wheel turns the way you turn it.
+
+   Write down anything that lights the wrong widget, turns the wrong way, or does nothing.
+6. Unplug, wait 5 seconds, plug back in, press a button, and wait for the last line to read **PASS**.
+7. Click **SAVE LOG** and send the file, a screenshot, and your notes from step 5.
+
+If you have a pedal or a footswitch, plug it in before step 2 and move it in step 5: the jack's widget on the rear plate should follow. We do not know yet which jack is which, so say which one you used and what moved.
 
 ### Test firmware B1 (the USB-MIDI firmware, on the bench)
 
