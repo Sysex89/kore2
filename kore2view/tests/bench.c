@@ -14,6 +14,7 @@
  *     --no-driver fw-B only: the OS has no MIDI class driver (that check must fail)
  *     --cypress-ids SM only: the chip's own device shows 04b4:8613, not the EEPROM header's IDs
  *     --no-backup   SM only: no backup file to load from (the rescue checks are skipped)
+ *     --fidget    B2 only: the person presses a button while asked to keep off (that check must fail)
  *
  * Exit 0 if every check ends as expected: PASS, except the loop without the
  * cable (SKIP) and the questions with --stop (FAIL).
@@ -25,9 +26,11 @@
  * at the end.
  *
  * Built with FWB (bench_b<N>) the image is fw-B's midi/build/b<N>.ihx: the
- * person only replugs, the fake's class driver binds to the device, and at
- * the end no reply of the device may have gone to that driver instead of the
- * bench.
+ * fake's class driver binds to the device, and at the end no reply of the
+ * device may have gone to that driver instead of the bench. For B0 and B1
+ * the person only replugs; for B2 the person keeps off the panel while asked
+ * to, and then works the controls once the live view has the device, which
+ * it reads as USB-MIDI.
  */
 #include "../src/fw.h"
 #include "../src/layout.h"
@@ -90,6 +93,7 @@ static void press(Uint64 after, int bit)
 
 typedef struct {
     int stop;                 /* answer STOP to everything */
+    int fidget;               /* B2: press a button while asked to keep hands off */
     char prompt[120];         /* the one being handled */
     Uint64 since;             /* when it appeared */
     int step;                 /* how far its handling got */
@@ -186,6 +190,13 @@ static void person_step(person *p, const fw_status *st, source *src)
             press(0, yes && !p->stop ? IO_PLAY : IO_STOP);
             p->step = 1;
         }
+    } else if (!strncmp(p->prompt, "Hands off the KORE 2", 20)) {
+        /* B2 listens to the Controls port; the live view is held, so nothing here shows the press */
+        if (p->fidget && p->step == 0 && age >= 800) {
+            say(p, "asked to keep off, and pressing a button all the same");
+            press(0, IO_ANY);
+            p->step = 1;
+        }
     } else if (!strncmp(p->prompt, "The backup's firmware runs from RAM", 35)) {
         /* SM: stock's firmware was loaded from the backup; press once the live view has it */
         if (source_bcd(src) != 0x0008)
@@ -200,7 +211,7 @@ static void person_step(person *p, const fw_status *st, source *src)
         /* In M3 this comes straight after the peek, which restarts the clone:
          * wait until the live view has it again, and try again every 3 s for
          * as long as the bench keeps asking, as a person would. */
-        if ((source_bcd(src) >> 8) != 0xA0)
+        if ((source_bcd(src) >> 8) != 0xA0 && (source_bcd(src) >> 8) != 0xB0) /* fw-B from B2 on, over MIDI */
             p->since = now;
         else if (age >= 500 + 3000 * (Uint64)p->step) {
             if (!p->step)
@@ -232,8 +243,10 @@ static void person_step(person *p, const fw_status *st, source *src)
 
 /* ---- main ---- */
 
-static int expected(const char *name, int cable, int stop, int no_driver, int no_backup)
+static int expected(const char *name, int cable, int stop, int no_driver, int no_backup, int fidget)
 {
+    if (fidget && !strcmp(name, "Controls port: at rest"))
+        return CK_FAIL;
     if (no_backup && (!strncmp(name, "Backup file", 11) || !strcmp(name, "Load v8 from the backup") ||
                       !strncmp(name, "v8 runs", 7)))
         return CK_SKIP;
@@ -265,6 +278,8 @@ int main(int argc, char **argv)
             no_driver = 1;
         else if (!strcmp(argv[i], "--no-backup"))
             no_backup = 1;
+        else if (!strcmp(argv[i], "--fidget"))
+            p.fidget = 1;
         else if (!strcmp(argv[i], "--cypress-ids"))
             cypress = 1;
         else if (!strcmp(argv[i], "--fw-dir") && i + 1 < argc)
@@ -382,7 +397,7 @@ int main(int argc, char **argv)
     printf("\nchecks: %s\n", st.title);
     static const char *const tag[] = {"[    ]", "[ .. ]", "[PASS]", "[FAIL]", "[skip]"};
     for (int i = 0; i < st.n_check; i++) {
-        int want = expected(st.check[i].name, cable, p.stop, no_driver, no_backup), ok = (int)st.check[i].st == want;
+        int want = expected(st.check[i].name, cable, p.stop, no_driver, no_backup, p.fidget), ok = (int)st.check[i].st == want;
         bad += !ok;
         printf("  %s %-26s %-48s%s\n", tag[st.check[i].st], st.check[i].name, st.check[i].note,
                ok ? "" : want == CK_PASS ? "  <- expected PASS" : want == CK_SKIP ? "  <- expected skip" : "  <- expected FAIL");

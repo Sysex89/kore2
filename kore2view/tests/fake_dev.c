@@ -25,6 +25,10 @@
 #include "din.h"
 void b1_pass(void); /* midi/b1/b1.c's main loop, one pass */
 #endif
+#if FWB >= 2
+#include "panel.h"
+void b2_pass(void); /* midi/b2/b2.c's */
+#endif
 #else
 #include "ep1.h"
 #include "fx2regs.h"
@@ -148,17 +152,25 @@ static void clone_boot(void)
     memset(__start_fw_clone_bss, 0, (size_t)(__stop_fw_clone_bss - __start_fw_clone_bss));
     CPUCS = CPUCS_24MHZ_CLKOUT;
     debug_boot('0' + FWB);
+#if FWB >= 2
+    panel_debug_boot();
+#endif
     usb_renumerate();
     usb_ep_init();
     umidi_init();
 #if FWB >= 1
     din_init();
 #endif
+#if FWB >= 2
+    panel_init();
+#endif
 }
 
 static void clone_pass(void)
 {
-#if FWB >= 1
+#if FWB >= 2
+    b2_pass();
+#elif FWB >= 1
     b1_pass();
 #else
     uint8_t n;
@@ -171,7 +183,12 @@ static void clone_pass(void)
 #endif
 }
 
-static const fw_ops clone_fw = {"fw-B", FWB_BCD, clone_boot, clone_pass, NULL, NULL,
+static const fw_ops clone_fw = {"fw-B", FWB_BCD, clone_boot, clone_pass,
+#if FWB >= 2
+                                panel_isr0, panel_isr1, /* B2 on: the panel's interrupts */
+#else
+                                NULL, NULL,
+#endif
 #if FWB >= 1
                                 din_isr
 #else
@@ -406,6 +423,10 @@ static void u101_fill(void)
     static const uint8_t cpucs[5] = {0x80, 0x01, 0xE6, 0x00, 0x00};
     memcpy(u101 + off, cpucs, 5);
 }
+
+#if defined(FWB) && FWB >= 2
+__xdata uint8_t i2c_stop_timeouts; /* midi/common/i2c.c's, which this model stands in for */
+#endif
 
 uint8_t i2c_read(uint8_t addr8, volatile __xdata uint8_t *buf, uint8_t len)
 {

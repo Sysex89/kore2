@@ -1,4 +1,6 @@
 #include "source.h"
+#include "kore2_fx2.h"
+#include "kore2_midi.h"
 #include <SDL3/SDL.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -59,6 +61,58 @@ static int holding(source *s) { return SDL_GetAtomicInt(&s->hold) != 0; }
 
 /* ---- live device ---- */
 
+/* fw-B (midi/) from B2 on sends the panel as MIDI on its Controls port: the
+ * bcdDevice of such a device on the bus, or 0. B0 and B1 only echo, and the
+ * firmware bench talks to them by itself, so they are left alone. Opening
+ * takes nothing from anyone (kore2_fx2.h). */
+static unsigned fwb_on_bus(void)
+{
+    k2_fx2_info fi;
+    const char *err = NULL;
+    k2_fx2 *f = k2_fx2_open(&fi, &err);
+    if (!f)
+        return 0;
+    k2_fx2_close(f);
+    return (fi.bcd_device >> 8) == 0xB0 && (fi.bcd_device & 0xFF) >= 2 ? fi.bcd_device : 0;
+}
+
+/* The live view of fw-B: its MIDI events, turned by libkore2's map into the
+ * events the same controls give under the stock firmware, so the same picture
+ * lights. It takes the MIDI interface from the OS's class driver meanwhile
+ * (kore2_midi.h) and hands it back when it lets go. Returns when the device
+ * is lost, or the bench or the app wants it. */
+static void live_midi(source *s, Uint64 t0)
+{
+    k2m_info mi;
+    const char *err = NULL;
+    k2m_dev *d = k2m_open(&mi, &err);
+    if (!d) {
+        set_status(s, SRC_WAITING, "fw-B: %s", err ? err : "open failed");
+        for (int i = 0; i < 10 && !quitting(s) && !holding(s); i++)
+            SDL_Delay(100);
+        return;
+    }
+    SDL_SetAtomicInt(&s->bcd, (int)mi.bcd_device);
+    set_status(s, SRC_LIVE, "device connected: fw-B %x.%02x, the controls as USB-MIDI", mi.bcd_device >> 8,
+               mi.bcd_device & 0xFF);
+    while (!quitting(s) && !holding(s)) {
+        uint8_t in[4 * K2M_PACKET_EVENTS];
+        int n = k2m_recv(d, in, K2M_PACKET_EVENTS, 100);
+        if (n < 0) {
+            set_status(s, SRC_WAITING, "device lost (libusb error %d), retrying", n);
+            break;
+        }
+        k2_event ev[K2M_PACKET_EVENTS];
+        int ne = 0;
+        for (int i = 0; i < n; i++)
+            ne += k2m_map_event(in + 4 * i, &ev[ne]);
+        if (ne)
+            push(s, (long)(SDL_GetTicks() - t0), ev, ne);
+    }
+    SDL_SetAtomicInt(&s->bcd, 0);
+    k2m_close(d);
+}
+
 static int live_main(void *arg)
 {
     source *s = arg;
@@ -76,6 +130,10 @@ static int live_main(void *arg)
         const char *err = NULL;
         k2_dev *d = k2_open(s->detach, &err);
         if (!d) {
+            if (fwb_on_bus()) {
+                live_midi(s, t0);
+                continue;
+            }
             set_status(s, SRC_WAITING, "%s", err ? err : "open failed");
             for (int i = 0; i < 10 && !quitting(s) && !holding(s); i++)
                 SDL_Delay(100);

@@ -39,6 +39,8 @@ typedef enum {
                          and NI's firmware loaded into RAM from the backup of U101 through it (SM) */
     FW_TEST_B0,   /* midi/b0: fw-B enumerates as USB-MIDI, the OS's class driver binds, both ports echo (midi/MILESTONES.md B0) */
     FW_TEST_B1,   /* midi/b1: as B0, with port 2 through the 5-pin jacks and a cable from MIDI OUT to MIDI IN (B1) */
+    FW_TEST_B2,   /* midi/b2: as B1 for port 2; port 1 silent at rest, the panel's reads in the peek, then the controls
+                     through the live view, which reads fw-B's MIDI (B2) */
 } fw_test;
 
 typedef struct {

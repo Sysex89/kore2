@@ -119,7 +119,7 @@ bench-sm-nobackup: build/bench_sm
 		sed -n '/^checks:/,$$p' build/bench-sm-nobackup.out; exit $$rc
 
 # fw-B (midi/): no stock-clone pairing either. The clone is midi/common under
-# gcc at milestone B<N> (B1 with midi/b1/b1.c's own main-loop pass), a USB-MIDI
+# gcc at milestone B<N> (B1 and B2 with their own main-loop pass), a USB-MIDI
 # device on 1209:0001 that the fake's class driver binds to; stock is the same
 # fw/common copy as above, for the load and the replug. midi/common's headers
 # go first on the include path: they carry the names of fw/common's.
@@ -128,7 +128,10 @@ MIDC_H     := $(wildcard $(MIDC)/*.h)
 FWB_FLAGS  := -std=gnu11 -O1 -g -Wall -Wextra -DFX2_HOST_TEST -I$(MIDC)
 FWB_SRC_0  := $(addprefix $(MIDC)/,usb.c desc.c umidi.c debug.c)
 FWB_SRC_1  := $(FWB_SRC_0) $(MIDC)/din.c ../midi/b1/b1.c
-BENCH_BS   := 0 1
+# B2: its own main-loop pass, the panel, the knob decode and the map; not
+# midi/common/i2c.c, since fake_dev.c is the I2C bus (as it is for fw/common).
+FWB_SRC_2  := $(FWB_SRC_0) $(MIDC)/din.c $(MIDC)/panel.c $(MIDC)/knob.c $(MIDC)/map.c ../midi/b2/b2.c
+BENCH_BS   := 0 1 2
 
 define BENCHB_template
 build/fake/cloneB$(1).o: $$(FWB_SRC_$(1)) $(MIDC_H)
@@ -147,6 +150,17 @@ bench-b$(1): build/bench_b$(1)
 		sed -n '/^checks:/,$$$$p' build/bench-b$(1).out; exit $$$$rc
 endef
 $(foreach b,$(BENCH_BS),$(eval $(call BENCHB_template,$(b))))
+
+# B2 without the cable: its loop checks are skipped too, and the controls still pass.
+bench-b2-nocable: build/bench_b2
+	@./build/bench_b2 --no-cable --log build/bench-b2-nocable.log > build/bench-b2-nocable.out 2>&1; rc=$$?; \
+		sed -n '/^checks:/,$$p' build/bench-b2-nocable.out; exit $$rc
+
+# B2 with a person who presses a button while asked to keep off: "Controls port: at rest" must fail,
+# and the peek must still find the firmware's event counts equal to what the bench read.
+bench-b2-fidget: build/bench_b2
+	@./build/bench_b2 --fidget --log build/bench-b2-fidget.log > build/bench-b2-fidget.out 2>&1; rc=$$?; \
+		sed -n '/^checks:/,$$p' build/bench-b2-fidget.out; exit $$rc
 
 # B1 without the cable from MIDI OUT to MIDI IN: port 2's loop must be skipped.
 bench-b1-nocable: build/bench_b1
@@ -175,7 +189,8 @@ fw-images: FORCE
 # Every run; a minute or two of real time each, so run them side by side: make -j8 bench
 bench: fw-images midi-images
 	$(MAKE) $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable bench-ee \
-		$(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b0-nodriver bench-sm bench-sm-cypress bench-sm-nobackup
+		$(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b2-nocable bench-b2-fidget bench-b0-nodriver bench-sm bench-sm-cypress \
+		bench-sm-nobackup
 
 clean:
 	rm -f kore2view build/bench_m? build/bench_b? build/bench_ee build/bench_sm build/bench-m* build/bench-b* \
@@ -183,4 +198,5 @@ clean:
 		build/fake/*.o build/fake/stock/* build/fake/clone*/*
 
 .PHONY: all clean FORCE bench fw-images midi-images $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable \
-	bench-ee $(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b0-nodriver bench-sm bench-sm-cypress bench-sm-nobackup
+	bench-ee $(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b2-nocable bench-b2-fidget bench-b0-nodriver bench-sm bench-sm-cypress \
+	bench-sm-nobackup
