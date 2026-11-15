@@ -92,6 +92,8 @@ SM tests an idea for later: a "safe mode" that would let a controller be rescued
 
 Separate from the tests above, and done with the controller unplugged: 17 resistance readings on the small boot chip and the jumper next to it. They tell us whether that chip can be written at all and what the jumper is for. The steps, the pin drawing and the table to fill in are in [`docs/multimeter-u101.md`](docs/multimeter-u101.md). The jumper stays on.
 
+That first sheet came back: the boot chip is not write-protected by the board, and the jumper is on one of the boot chip's two signal lines. The second, shorter session is at the end of the same page ("JP2 with the cap off"): seven readings with the cap off, one plug-in with the cap still off to see how the controller starts, and the cap back on.
+
 ### Test firmware B2 (the controls send MIDI)
 
 B2 is the first USB-MIDI firmware that does something you can play: every button sends a note, and every knob, the wheel and the pedal jacks send controllers. The app shows it on the same picture as always. The lights and the display stay dark: this firmware does not drive them yet. Close any music program that uses MIDI first.
