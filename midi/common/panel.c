@@ -36,9 +36,11 @@ static __xdata uint8_t have;    /* HAVE_* */
 /* Buttons, IO bits 0..23 in three bytes: the debounced state, what the host
  * has been told, and the releases waiting out the debounce with the TH0 at
  * which each began. */
-static __xdata uint8_t btn[3], btn_sent[3], rel_pend[3];
+__xdata uint8_t panel_btn[3];
+static __xdata uint8_t btn_sent[3], rel_pend[3];
 static __xdata uint8_t rel_t[24];
-static __xdata uint8_t touch, touch_sent; /* IO byte 3 */
+__xdata uint8_t panel_touch;
+static __xdata uint8_t touch_sent; /* IO byte 3 */
 static __xdata uint8_t wheel;             /* IO byte 4, the wheel's counter */
 static __xdata int8_t wheel_owed;         /* clicks not yet sent */
 static __xdata int16_t knob_owed[KNOB_N]; /* steps not yet sent */
@@ -104,11 +106,11 @@ static void take_io(void)
     DBGP.reads_io++;
     if (!(have & HAVE_IO)) { /* the baseline: what is held now sends nothing */
         for (i = 0; i < 3; i++) {
-            btn[i] = blk[i];
+            panel_btn[i] = blk[i];
             btn_sent[i] = blk[i];
             rel_pend[i] = 0;
         }
-        touch = blk[3];
+        panel_touch = blk[3];
         touch_sent = blk[3];
         wheel = blk[4];
         have |= HAVE_IO;
@@ -117,14 +119,14 @@ static void take_io(void)
     now = TH0;
     for (i = 0; i < 3; i++) {
         cur = blk[i];
-        st = btn[i];
+        st = panel_btn[i];
         m = rel_pend[i] & cur; /* back within the debounce: a bounce, no release */
         if (m) {
             rel_pend[i] &= (uint8_t)~m;
             if (DBGP.bounces != 0xFF)
                 DBGP.bounces++;
         }
-        btn[i] = st | cur; /* presses count at once */
+        panel_btn[i] = st | cur; /* presses count at once */
         m = st & (uint8_t)~cur & (uint8_t)~rel_pend[i]; /* newly low: the release waits */
         if (m) {
             rel_pend[i] |= m;
@@ -133,7 +135,7 @@ static void take_io(void)
                     rel_t[(uint8_t)(i * 8 + bit)] = now;
         }
     }
-    touch = blk[3];
+    panel_touch = blk[3];
     d = (int8_t)(blk[4] - wheel);
     wheel = blk[4];
     if (d) {
@@ -215,7 +217,7 @@ static void releases(void)
             m = (uint8_t)(1 << bit);
             if ((rel_pend[i] & m) && (uint8_t)(now - rel_t[(uint8_t)(i * 8 + bit)]) >= PANEL_DEBOUNCE_TICKS) {
                 rel_pend[i] &= (uint8_t)~m;
-                btn[i] &= (uint8_t)~m;
+                panel_btn[i] &= (uint8_t)~m;
                 dirty = 1;
             }
         }
@@ -232,37 +234,36 @@ static uint8_t put(uint8_t status, uint8_t d1, uint8_t d2)
  * had its share; `dirty` stays set then, and the rest goes later. */
 static void send(void)
 {
-    uint8_t n = PANEL_EVENTS_PER_PASS, i, bit, m, diff, on, note;
+    uint8_t n = PANEL_EVENTS_PER_PASS, i, bit, m, diff, cc;
     int16_t s, c;
     for (i = 0; i < 3; i++) {
-        diff = btn[i] ^ btn_sent[i];
+        diff = panel_btn[i] ^ btn_sent[i];
         if (!diff)
             continue;
         for (bit = 0; bit < 8; bit++) {
             m = (uint8_t)(1 << bit);
             if (!(diff & m))
                 continue;
-            note = map_note[(uint8_t)(i * 8 + bit)];
-            on = btn[i] & m;
-            if (note == MAP_NONE) {
+            cc = map_cc_button[(uint8_t)(i * 8 + bit)];
+            if (cc == MAP_NONE) {
                 if (DBGP.unmapped != 0xFF)
                     DBGP.unmapped++;
             } else {
-                if (!n || !put(on ? 0x90 : 0x80, note, on ? 127 : 0))
+                if (!n || !put(0xB0, cc, (panel_btn[i] & m) ? 127 : 0))
                     return;
                 n--;
-                DBGP.ev_notes++;
+                DBGP.ev_buttons++;
             }
             btn_sent[i] ^= m;
         }
     }
-    diff = touch ^ touch_sent;
+    diff = panel_touch ^ touch_sent;
     if (diff)
         for (bit = 0; bit < 8; bit++) {
             m = (uint8_t)(1 << bit);
             if (!(diff & m))
                 continue;
-            if (!n || !put(0xB0, MAP_CC_TOUCH + map_touch_knob[bit], (touch & m) ? 127 : 0))
+            if (!n || !put(0xB0, MAP_CC_TOUCH + map_touch_knob[bit], (panel_touch & m) ? 127 : 0))
                 return;
             n--;
             DBGP.ev_touch++;
@@ -303,8 +304,8 @@ static void forget(void)
 {
     uint8_t i;
     for (i = 0; i < 3; i++)
-        btn_sent[i] = btn[i];
-    touch_sent = touch;
+        btn_sent[i] = panel_btn[i];
+    touch_sent = panel_touch;
     for (i = 0; i < KNOB_N; i++)
         knob_owed[i] = 0;
     wheel_owed = 0;
@@ -382,11 +383,11 @@ void panel_init(void)
     pass = 0;
     have = 0;
     for (i = 0; i < 3; i++) {
-        btn[i] = 0;
+        panel_btn[i] = 0;
         btn_sent[i] = 0;
         rel_pend[i] = 0;
     }
-    touch = 0;
+    panel_touch = 0;
     touch_sent = 0;
     wheel = 0;
     wheel_owed = 0;

@@ -8,7 +8,12 @@
  * I2C_TIMEOUT and a STOP, and the caller counts it and carries on.
  *
  * The bus runs at whatever I2CTL holds (100 kHz on the unit, notes 10.14);
- * fw-B does not write it either. No write routine yet: B2 only reads.
+ * fw-B does not write it either.
+ *
+ * From B3 on, i2c_write (behind FWB_I2C_WRITE, so B2 links no write): fw-A's
+ * (fw/common/i2c.c at 19e6921, stock v8's 0x0BE3, on the unit from M4 to M6)
+ * with the same bounded waits. B3 writes only the LED PSoCs (0x25, 0x26) and
+ * the touch config to 0x24, as M4 did.
  */
 #ifndef FWB_I2C_H
 #define FWB_I2C_H
@@ -31,6 +36,14 @@
  * I2C_TIMEOUT; on an error the bytes read so far are in buf and the rest is
  * untouched. */
 uint8_t i2c_read(uint8_t addr8, volatile __xdata uint8_t *buf, uint8_t len);
+
+#ifdef FWB_I2C_WRITE
+/* Writes len (0..255) bytes from buf to the slave whose 8-bit write address
+ * is addr8 (7-bit address << 1), with a STOP at the end whatever happened.
+ * Returns I2C_OK, I2C_NACK (address or a data byte not acknowledged),
+ * I2C_BERR or I2C_TIMEOUT; the bytes after a failure are not sent. */
+uint8_t i2c_write(uint8_t addr8, volatile __xdata uint8_t *buf, uint8_t len);
+#endif
 
 /* Waits for STOP that ran out (the bus may still be busy); stops at 255. */
 extern __xdata uint8_t i2c_stop_timeouts;

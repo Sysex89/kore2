@@ -24,7 +24,7 @@ test: tests/test_proto.c tests/test_ihex.c tests/test_c2.c tests/test_umidi.c te
 	$(CC) $(CFLAGS) -o test_ihex tests/test_ihex.c src/kore2_ihex.c
 	$(CC) $(CFLAGS) -o test_umidi tests/test_umidi.c src/kore2_umidi.c
 	$(CC) $(CFLAGS) -o test_c2 tests/test_c2.c src/kore2_c2.c src/kore2_ihex.c
-	$(CC) $(CFLAGS) -o test_map tests/test_map.c src/kore2_map.c
+	$(CC) $(CFLAGS) -o test_map tests/test_map.c src/kore2_map.c src/kore2_proto.c src/kore2_knob.c -lm
 	./test_proto
 	./test_ihex
 	./test_c2

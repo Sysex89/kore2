@@ -6,7 +6,8 @@ fw-B turns the KORE 2 into a USB-MIDI 1.0 class device, so macOS, Linux and Wind
 
 - **USB ID: pid.codes.** During development the image uses pid.codes' test PID `1209:0001`. A PID of its own needs a public repository with an open licence: the repo is private and has no LICENSE file yet, so that is **open** and the owner's call. NI's `17cc:4712` is out: `snd-usb-caiaq` and NI's drivers would claim the device.
 - **Knobs: relative CC.** Each turn sends a signed step as one CC, coded binary offset: 64 = no change, 65 = +1, 63 = −1 (Ableton "Relative (Binary Offset)", Bitwig "Relative 64"). The knob decode moves from the host to the 8051 (a fixed-point port of libkore2's `k2_knob_update`, which needs no floating point).
-- **Feedback: the host, with local defaults.** The host sets LEDs with the same notes and CCs the controls send, and writes the LCD with SysEx. Until the host does, the firmware lights pressed buttons and shows the last control moved.
+- **Feedback: the host, with local defaults.** The host sets LEDs with the same CCs the controls send, and writes the LCD with SysEx. Until the host does, the firmware lights pressed buttons and shows the last control moved.
+- **Buttons send CCs, not notes (the owner, 2026-11-16).** A DAW that takes the Controls port as a keyboard would play a note on an armed track at every button press. The 22 buttons use MIDI's undefined controllers 102..119 and 85..88: 127 pressed, 0 released (the table in B2). This changed B2 before it reached the unit.
 - **The 5-pin MIDI jacks are a second port**, "MIDI DIN": DIN IN to the host on cable 1, the host's cable 1 to DIN OUT. It reuses M6's UART code, which passed on the unit with a cable loop (notes 10.22).
 
 ## Why a separate tree
@@ -17,8 +18,9 @@ Copied so far:
 - B0, from `adf55b4`: `fx2regs.h` (extended with EP2 and EP6), `delay.c`, and `usb.c`'s EP0 core (adapted: two interfaces, EP2/EP6).
 - B1, from `adf55b4`: `fw/common/midi.c`'s UART setup and the receive half of its ISR, in `common/din.c`.
 - B2, from `19e6921`: `fw/common/i2c.c`'s read (`common/i2c.c`, with every wait bounded) and `fw/common/inputs.c`'s interrupt handlers, port setup and block reads (in `common/panel.c`). The knob decode (`common/knob.c`) is a fixed-point port of libkore2's `kore2_knob.c` at the same commit.
+- B3, from `19e6921`: `fw/common/i2c.c`'s write (`i2c_write`, bounded the same way, behind `FWB_I2C_WRITE` so that B2 links no write) and `fw/common/outputs.c`'s LED writer, power-up touch config and startup animation (in `common/leds.c`).
 
-Later milestones copy the output, LCD and drawing code when they need it.
+B4 copies the LCD and drawing code when it needs it.
 
 ## What stays as in fw-A
 
@@ -44,9 +46,11 @@ Later milestones copy the output, LCD and drawing code when they need it.
 | B0, as tested (`0f7696f`) | 3,036 B | 0 (debug block only) |
 | B0, rebuilt with B1's common code | 2,957 B | 0 |
 | B1 | 4,413 B | 431 B (the DIN rings) |
-| B2 | 9,724 B | 711 B |
+| B2, as built 2026-11-11 (notes) | 9,724 B | 711 B |
+| B2, buttons as CCs (2026-11-16) | 9,748 B | 711 B |
+| B3 | 11,266 B (ends at `0x2C1C`) | 803 B |
 
-B2 is larger than the 3 KB guessed above: the panel code is 3.0 KB and the knob decode 1.8 KB, mostly SDCC's code for state kept in XDATA, plus its 32-bit multiply. The Makefile's split gives code 12 KB (`0x0000..0x2FFF`), so 2.5 KB are left as it stands; XDATA has 2.8 KB spare that the split can hand over. B3 and B4 will need that, and a pass over `panel.c` for size.
+B2 is larger than the 3 KB guessed above: the panel code is 3.0 KB and the knob decode 1.8 KB, mostly SDCC's code for state kept in XDATA, plus its 32-bit multiply. The Makefile's split gives code 12 KB (`0x0000..0x2FFF`). B3 fitted without moving it and leaves 1,000 bytes; XDATA has 2.7 KB spare that the split can hand over. B4 needs that, and a pass over `panel.c` for size.
 
 ## Milestones
 
@@ -135,7 +139,7 @@ The fake-device harness (`make -C kore2view bench`) grows the same way: fw-B's `
 
 **Piece 3, built 2026-11-11 with B2 (below).** The map is in libkore2 0.9.0 (`kore2_map.c`, in `kore2_midi.h`): the table, `k2m_map_event` from a USB-MIDI event to the libkore2 event the same control gives under stock, and its inverse `k2m_map_make`. kore2view's live view (`source.c`) now reads fw-B from B2 on (`bcdDevice` `b0.02` and up) through `k2m_open` and that map, so the panel picture lights from MIDI as it does from caiaq reports. B0 and B1 are left alone: they only echo.
 
-### B2: the controls send MIDI (built and tested offline 2026-11-11, not yet on the unit)
+### B2: the controls send MIDI (built and tested offline 2026-11-11, buttons as CCs 2026-11-16; not yet on the unit)
 
 - **Scope.** Port 1, "Controls" (cable 0), carries the panel: every button, knob, touch, the wheel and the four rear jacks. It no longer echoes; what the host sends to it is counted and dropped until B3. Port 2 is the 5-pin jacks, as in B1. **The panel is only read:** B2 has no I2C write routine, and sends nothing to the LEDs, the config PSoC or the LCD. What it writes besides USB and the UART: the port directions and interrupt setup stock writes at its start, PE7 and PE0 as stock drives them, and timer 0.
 - **The map, for the owner's review** (channel 1; `libkore2/include/kore2_midi.h`, and the firmware's copy `common/map.c`):
@@ -145,14 +149,14 @@ The fake-device harness (`make -C kore2view bench`) grows the same way: fw-B's `
   | Knob 1..8 turned | CC 16..23, relative (binary offset): 64 + steps, clockwise above 64, at most 63 a message |
   | Knob 1..8 touched | CC 24..31: 127 on touch, 0 on release |
   | Wheel | CC 15, relative: 65 one click right, 63 one left |
-  | S1..S8 (the softkeys) | notes 36..43 |
-  | Control, Sound, F1, F2, Enter, Esc | notes 44..49 |
-  | Up, Down, Left, Right | notes 50..53 |
-  | Stop, Play, Rec, Listen | notes 54..57 |
+  | S1..S8 (the softkeys) | CC 102..109 |
+  | Control, Sound, F1, F2, Enter, Esc | CC 110..115 |
+  | Up, Down, Left, Right | CC 116..119 |
+  | Stop, Play, Rec, Listen | CC 85..88 |
   | FS 1, FS 2 | CC 64, CC 66: the jack's raw reading as 0..127 |
   | PEDAL 1, PEDAL 2 | CC 11, CC 4: likewise |
 
-  A button sends note on with velocity 127 and a real note off (`80`, velocity 0). IO bits 1 and 7 have no button behind them and send nothing; a change of either is counted. The choices that are mine and easy to change: the note numbers and their order, CC 15 for the wheel (undefined in MIDI, next to the knobs), and the standard pedal controllers for the jacks (sustain, sostenuto, expression, foot), which act on a synth without mapping. The jacks are raw: which is which, their range and their polarity are OPEN_QUESTIONS C6, and with nothing plugged in they read 0 and send nothing.
+  A button sends its CC at 127 when pressed and at 0 when released. Until 2026-11-16 the buttons were notes 36..57 (note on 127, note off); the owner moved them to CCs so that a DAW playing the Controls port as a keyboard makes no sound (Decisions). The button CCs are all MIDI's undefined ones (85..90, 102..119), none another control's; `libkore2/tests/test_map.c` checks both. IO bits 1 and 7 have no button behind them and send nothing; a change of either is counted. The choices that are mine and easy to change: the CC numbers and their order, CC 15 for the wheel (undefined in MIDI, next to the knobs), and the standard pedal controllers for the jacks (sustain, sostenuto, expression, foot), which act on a synth without mapping. The jacks are raw: which is which, their range and their polarity are OPEN_QUESTIONS C6, and with nothing plugged in they read 0 and send nothing.
 - **Steps.** A knob step is libkore2's: 1/400 of a decode turn, clockwise positive on the unit (notes 10.6); about 750 steps a physical turn, if 10.6's lead holds. A fast turn is several messages (150 steps go as 63, 63, 24). A host that wants coarser steps divides.
 - **Code.** `common/i2c.c`, `knob.c`, `map.c`, `panel.c`, `b2/b2.c`.
   - **The input path is fw-A's**, which is stock's: the PSoCs raise INT0 (IO block with PC3 high, analog with PC3 low) and INT1 (encoders), the handlers set flags, and the main loop reads one block per pass over I2C. Stock sends the block to the host raw; B2 decodes it.
@@ -180,9 +184,29 @@ The fake-device harness (`make -C kore2view bench`) grows the same way: fw-B's `
 - **Done when** the twelve checks pass on the unit and the tester reports each control lighting its own widget, clockwise turning the pointer clockwise, and the wheel's direction right.
 - **What only the unit can say.** Whether the 20 ms debounce and the earlier flag clear behave on the real PSoCs; whether anything is sent at rest (the captures say the filter holds the jitter); how the knobs feel at 400 steps a turn; and the I2C counters under fw-B.
 
-### B3: LEDs (planned)
+### B3: LEDs (built and tested offline 2026-11-16, not yet on the unit)
 
-Copy the output code (M4), with the I2C write bounded as B2's read is. The host's notes and CCs to the same numbers set the LEDs' brightness (0..127 to 0..63). Until the host sends any, a pressed button lights its own LED. The backlight comes on at start.
+- **Scope.** B2, plus the panel's 32 LEDs. The first fw-B image that writes over I2C: the two LED PSoCs (`0x25`, `0x26`) and, once at the start, the touch config to `0x24`, the same kinds of bytes as fw-A's M4 and stock's power-up (M4 passed on the unit with 279 writes and 0 failures, notes 10.16). Nothing else is written; U101 is not addressed.
+- **At the start**, as M4: the touch config (NI's default bytes `10`, eight `6e`, `02`; stock sends seven `6e` and two uninitialised bytes, 10.15), before the boot read of the IO block, where stock has it; then NI's startup sweep (M4's `outputs_anim_tick`, v8 `0x0EA7`), both banks every main-loop pass, 137 passes (273 with S5 held at the start, as v8).
+- **Then each LED shows one of two things** (`common/leds.h`):
+  - **its own control, until the host sets it**: a button's or softkey's LED while it is held (the debounced state, so it goes dark 20 ms after the release), a knob's ring while the knob is touched; the wheel's LED (25) and the LCD backlight (30) lit;
+  - **the host's value, once the host has sent that LED's CC**, until the firmware restarts. The CC is the one the LED's own control sends: a button's or softkey's CC, a knob's turn CC (16..23) for its ring, the wheel's CC 15 for its LED; the backlight has **CC 89** (undefined in MIDI, a spare; Claude's choice, no control sends it). Value 0..127 is brightness value / 2 (0..63, the PSoCs' range). Channel 1 of the Controls port only; any other event there (a note, a touch's CC, another channel) is counted and dropped.
+  - The host takes the LEDs one at a time, so a DAW that lights only the transport leaves the rest showing the panel, the backlight included. Giving an LED back to the panel without a restart is not offered; that is open if a host needs it.
+  - The table, LED by LED: `common/map.c` (`map_led_cc`, `map_led_local`) and libkore2's `k2m_led_cc` (0.11.0); `tests/test_leds.c` derives both from libkore2's LED tables (`k2_button_led`, `k2_softkey_led`, `k2_ring_led`, confirmed LED by LED on the unit, notes 10.16).
+- **Writes.** A bank (16 LEDs, 17 bytes with the register byte) is written when one of its LEDs changes, at most one bank a main-loop pass, so a burst of 32 CCs costs two writes. A write that fails is tried again on the next passes, three tries in all, and then given up until the next change; the bank is then marked unknown, so that next change rewrites all of it (stock ignores the status). Every wait is bounded as in B2's read: a dead bus costs about 24 ms a try.
+- **Debug block layout 4**: layouts 3's 0xD0 bytes, then the LEDs' part to 0x100 (`common/leds.h`): writes and failures, the last status and failed address, the touch config's status, the sweep's passes and flags, the host's CCs that set an LED and the events that set none, which LEDs the host has set, and each LED's last written value.
+- **B0's, B1's images are unchanged** (md5 `5435cc89…`, `777ccf8e…`). **B2's changes** (buttons as CCs, and `panel.c` now exports the debounced buttons and touches for the LEDs); it has not been on the unit, so no tested image is lost.
+- **Offline tests [done].**
+  - `make -C midi test` adds `tests/test_leds.c` (234 checks), which links `b3/b3.c` and plays the PSoCs with `tests/psoc.h` (test_panel's I2C model, moved to a header and taught writes): the tables against libkore2's; the touch config as the first transfer; the sweep pass by pass against M4's arithmetic, 137 passes, 273 with S5 held; one write after it (the backlight and the wheel's LED); every button's and softkey's LED while held and dark after the debounce, every ring while touched, with no host configured at all; the host's CCs (Play's LED, a ring at half, the wheel's LED, the backlight off), a press under the host leaving its LED alone, the panel still lighting the LEDs the host has not set, five kinds of event that set none, Play's CC on the DIN port going out of MIDI OUT and not to the LEDs, 32 LEDs in one packet as two writes, CCs during the sweep applied when it ends; a missing LED PSoC (three tries, then quiet, then the next change goes through), a data byte refused, a dead bus (bounded, and the controls still work), the touch config refused; the debug block's offsets. Each of three deliberate breaks fails it: the host's ownership ignored, two rings' touch bits swapped, the sweep's speed fixed.
+  - `make -C libkore2 test`: `tests/test_map.c` (266 checks) adds the LED map, derived again from kore2.h's LED tables, and `k2m_led_make`.
+  - `make -C midi sim` adds `tests/sim_b3.py` (16 checks), the real image in ucsim with `i2c_read` and `i2c_write` stubbed at their entries: the touch config before the boot read; all 137 sweep passes as two writes each, every LED of every frame equal to M4's arithmetic; the panel's LEDs after it; Play lit while held and dark after the debounce; the host's CCs; 32 CCs in one packet as two writes; the debug block. **Times, on the unit's clock:** a sweep pass takes at most 0.8 ms of 8051 time plus its two 17-byte writes (about 3.2 ms at 100 kHz [computed]); the pass that takes 32 CCs at once takes 3.9 ms (each CC looks its LED up in a 32-entry table), plus one write.
+  - `make -C kore2view -j8 bench`: `bench-b3` and `bench-b3-stop` (the person answers STOP: the walk's check must fail); with two LEDs swapped in `map.c` the scripted person sees the panel differ from the screen and `bench-b3` fails (tried).
+- **On the bench (kore2view), thirteen checks.** B2's, plus:
+  - **Peek: K2B3, LED writes** adds to B2's: no failed write, the touch config acknowledged, the sweep over after 137 passes (273 with S5 held), the walk's CCs all taken as LEDs, the rest check's note on and off dropped, every LED set by the host after the walk.
+  - **LEDs: panel = screen.** During the MIDI session, before the peek: every LED is set dark through its CC, then each alone at 63 for 0.6 s while the screen marks the control it belongs to, then all 32, then all dark. After the peek's restart (which gives the LEDs back to the panel) the tester answers PLAY if every LED matched and STOP if not, as for M4.
+  - **Controls send MIDI**, as B2's; and the tester's judgement that each button lights its own LED while held, and each ring while its knob is touched.
+- **Done when** the thirteen checks pass on the unit and the tester reports each held button and touched knob lighting its own LED, and the backlight and the wheel's LED on after the sweep.
+- **What only the unit can say.** Whether LED writes in the passes between the panel's reads cost those reads anything with knobs turning while the host sets LEDs (stock's own sweep writes both banks every pass, so the PSoCs take writes that often); whether a touched ring lighting at once is pleasant or the touch sensors flicker it; and the write counters under fw-B.
 
 ### B4: the LCD (planned)
 

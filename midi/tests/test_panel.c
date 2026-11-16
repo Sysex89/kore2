@@ -73,109 +73,7 @@ static void uart_tick(void)
     din_isr();
 }
 
-/* ---- the I2C controller and the PSoCs (from the FX2 TRM's read sequence, as
- * fw/tests/test_inputs.c models it) ---- */
-#define A_ERP 0x23
-#define A_IO 0x24
-#define A_ANALOG 0x27
-#define PC3 0x08
-#define PE7 0x80
-
-static uint8_t slave[0x80][16];
-static uint8_t present[0x80];
-static struct {
-    int addr_next, reading, addr7, idx;
-    uint8_t shift;
-    int done, ack, berr, lastrd, stop_req, stop_polls;
-    int stuck;       /* DONE never comes */
-    int stop_stuck;  /* STOP never clears */
-    int clocked, nacked_at, extra_clocks, ea_on_last, starts, stops;
-    int polls;       /* I2CS reads since the last START */
-    int reads[0x80]; /* transfers addressed to each slave */
-    int irq_at;      /* raise the IO interrupt when this many bytes are clocked in (-1 never) */
-    int pe7_at_read; /* PE7 when the IO block's transfer started */
-} m;
-
-uint8_t host_i2cs_get(void)
-{
-    uint8_t v = (uint8_t)((m.done && !m.stuck ? I2CS_DONE : 0) | (m.ack ? I2CS_ACK : 0) | (m.berr ? I2CS_BERR : 0));
-    m.polls++;
-    if (m.stop_stuck && m.stop_req)
-        v |= I2CS_STOP;
-    else if (m.stop_polls) {
-        v |= I2CS_STOP;
-        m.stop_polls--;
-    }
-    return v;
-}
-
-void host_i2cs_set(uint8_t v)
-{
-    if (v & I2CS_START) {
-        m.addr_next = 1;
-        m.reading = 0;
-        m.done = m.ack = m.berr = m.lastrd = m.stop_req = 0;
-        m.clocked = m.extra_clocks = 0;
-        m.nacked_at = -1;
-        m.polls = 0;
-        m.starts++;
-    }
-    if (v & I2CS_LASTRD)
-        m.lastrd = 1;
-    if (v & I2CS_STOP) {
-        m.stop_req = 1;
-        m.stop_polls = 3;
-        m.stops++;
-    }
-}
-
-static void clock_in(void)
-{
-    if (m.nacked_at >= 0)
-        m.extra_clocks++;
-    m.shift = slave[m.addr7][m.idx++ & 15];
-    if (m.lastrd) {
-        m.nacked_at = m.clocked;
-        m.lastrd = 0;
-    }
-    m.clocked++;
-    m.done = 1;
-    if (m.clocked == m.irq_at) { /* the PSoC has news in the middle of the read */
-        m.irq_at = -1;
-        IOC |= PC3;
-        panel_isr0();
-    }
-}
-
-void host_i2dat_set(uint8_t v)
-{
-    m.done = 1;
-    if (!m.addr_next)
-        return;
-    m.addr_next = 0;
-    m.addr7 = v >> 1;
-    m.ack = present[m.addr7];
-    m.reading = (v & 1) && m.ack;
-    m.idx = 0;
-    m.reads[m.addr7]++;
-    if (m.addr7 == A_IO)
-        m.pe7_at_read = IOE & PE7;
-}
-
-uint8_t host_i2dat_get(void)
-{
-    uint8_t v = m.shift;
-    m.done = 0;
-    if (!m.reading)
-        return v;
-    if (m.stop_req) {
-        m.ea_on_last = IE & IE_EA;
-        m.done = 1;
-        return v;
-    }
-    clock_in();
-    return v;
-}
+#include "psoc.h"
 
 /* ---- the panel, as the test moves it ---- */
 static double th_acc; /* TH0 as a real number */
@@ -272,19 +170,19 @@ static int is(int i, k2_event_type t, int index, int value)
 /* ---- 1. the map: the firmware's tables against libkore2's ---- */
 static void test_map(void)
 {
-    int seen[128] = {0}, notes = 0;
+    int seen[128] = {0}, buttons = 0;
     for (int bit = 0; bit < 24; bit++) {
-        CHECK(map_note[bit] == k2m_note[bit], "IO bit %d: note %d in the firmware, %d in libkore2", bit, map_note[bit],
-              k2m_note[bit]);
-        if (map_note[bit] == MAP_NONE)
+        CHECK(map_cc_button[bit] == k2m_cc_button[bit], "IO bit %d: CC %d in the firmware, %d in libkore2", bit,
+              map_cc_button[bit], k2m_cc_button[bit]);
+        if (map_cc_button[bit] == MAP_NONE)
             continue;
-        CHECK(map_note[bit] >= K2M_NOTE_FIRST && map_note[bit] <= K2M_NOTE_LAST && !seen[map_note[bit]],
-              "IO bit %d: note %d out of range or used twice", bit, map_note[bit]);
-        seen[map_note[bit]] = 1;
-        CHECK(k2m_button_name[bit] != NULL, "IO bit %d has a note and no name", bit);
-        notes++;
+        CHECK(map_cc_button[bit] < 120 && !seen[map_cc_button[bit]], "IO bit %d: CC %d out of range or used twice", bit,
+              map_cc_button[bit]);
+        seen[map_cc_button[bit]] = 1;
+        CHECK(k2m_button_name[bit] != NULL, "IO bit %d has a CC and no name", bit);
+        buttons++;
     }
-    CHECK(notes == 22 && map_note[1] == MAP_NONE && map_note[7] == MAP_NONE, "%d notes", notes);
+    CHECK(buttons == 22 && map_cc_button[1] == MAP_NONE && map_cc_button[7] == MAP_NONE, "%d buttons", buttons);
     for (int i = 0; i < 8; i++) {
         CHECK(map_touch_knob[i] == k2_touch_knob[i], "touch bit %d: knob %d, libkore2 %d", i, map_touch_knob[i], k2_touch_knob[i]);
         CHECK(knob_pair[i][0] == k2_knob_pair[i][0] && knob_pair[i][1] == k2_knob_pair[i][1], "knob %d's pair", i + 1);
@@ -365,7 +263,7 @@ static void test_init(void)
     CHECK(panel_pending == 0 && m.reads[A_ERP] == 1 && !(IOE & PE7), "pending %02x after two passes", panel_pending);
 }
 
-/* ---- 3. buttons: notes, the release debounce, bits with no button ---- */
+/* ---- 3. buttons: their CCs, the release debounce, bits with no button ---- */
 static void test_buttons(void)
 {
     boot(1);
@@ -374,14 +272,14 @@ static void test_buttons(void)
     CHECK((IOE & PE7) && panel_pending == IN_IO, "the ISR: PE7 and the flag");
     pump();
     CHECK(m.pe7_at_read && !(IOE & PE7) && panel_pending == 0, "PE7 high through the read, low after");
-    CHECK(got_n == 1 && got_raw[0][0] == 0x09 && got_raw[0][1] == 0x90 && got_raw[0][2] == 36 && got_raw[0][3] == 127,
+    CHECK(got_n == 1 && got_raw[0][0] == 0x0B && got_raw[0][1] == 0xB0 && got_raw[0][2] == 102 && got_raw[0][3] == 127,
           "S1 pressed: %d events, %02x %02x %02x %02x", got_n, got_raw[0][0], got_raw[0][1], got_raw[0][2], got_raw[0][3]);
     slave[A_IO][2] = 0;
     psoc_io();
     run_ms(19);
     CHECK(got_n == 1, "a release before its 20 ms: %d events", got_n);
     run_ms(2);
-    CHECK(got_n == 2 && got_raw[1][0] == 0x08 && got_raw[1][1] == 0x80 && got_raw[1][2] == 36 && got_raw[1][3] == 0,
+    CHECK(got_n == 2 && got_raw[1][0] == 0x0B && got_raw[1][1] == 0xB0 && got_raw[1][2] == 102 && got_raw[1][3] == 0,
           "S1 released: %d events, %02x %02x %02x %02x", got_n, got_raw[1][0], got_raw[1][1], got_raw[1][2], got_raw[1][3]);
 
     /* a bounce: down, up for 2 ms, down, up for 2 ms, down, then up for good (the capture's Listen press) */
@@ -408,7 +306,7 @@ static void test_buttons(void)
         slave[A_IO][bit >> 3] = 0;
         psoc_io();
         run_ms(30);
-        if (k2m_note[bit] == K2M_NOTE_NONE)
+        if (k2m_cc_button[bit] == K2M_CC_NONE)
             CHECK(got_n == 0 && DBGP.unmapped == before + 2, "bit %d has no button: %d events, %d counted", bit, got_n,
                   DBGP.unmapped - before);
         else
@@ -608,7 +506,7 @@ static void test_backpressure(void)
             b2_pass();
         }
     }
-    CHECK((EP6CS & EPCS_FULL) && DBGP.ev_notes == 2, "the host not reading: %d events queued", DBGP.ev_notes);
+    CHECK((EP6CS & EPCS_FULL) && DBGP.ev_buttons == 2, "the host not reading: %d events queued", DBGP.ev_buttons);
     /* then one press it never hears of, and a touch and a turn */
     slave[A_IO][1] = 0x40;
     slave[A_IO][3] = 0x40;
@@ -622,7 +520,7 @@ static void test_backpressure(void)
         psoc_erp();
         b2_pass();
     }
-    CHECK(DBGP.ev_notes == 2 && DBGP.ev_knob == 0 && DBGP.late > 0, "queued while full: %d notes, %d knob", DBGP.ev_notes, DBGP.ev_knob);
+    CHECK(DBGP.ev_buttons == 2 && DBGP.ev_knob == 0 && DBGP.late > 0, "queued while full: %d buttons, %d knob", DBGP.ev_buttons, DBGP.ev_knob);
     host_read();
     CHECK(got_n == 2 && is(0, K2_EV_BUTTON, 14, 1) && is(1, K2_EV_BUTTON, 14, 0), "the host read %d events", got_n);
     got_n = 0;
@@ -633,7 +531,7 @@ static void test_backpressure(void)
     slave[A_IO][1] = 0;
     psoc_io();
     run_ms(30);
-    CHECK(got_n == 4 && is(3, K2_EV_BUTTON, 14, 0), "and the note off for it: %d events", got_n);
+    CHECK(got_n == 4 && is(3, K2_EV_BUTTON, 14, 0), "and the release for it: %d events", got_n);
 
     /* not configured: the panel is still read, and nothing waits for the host */
     boot(0);
@@ -739,7 +637,7 @@ static void test_loop(void)
     b2_pass();
     while (host_take())
         ;
-    CHECK(in_taken_bytes == 8 && taken[0] == 0x1F && taken[1] == 0xF8 && taken[4] == 0x09 && taken[6] == 39, "DIN IN and a button in one packet: %d bytes",
+    CHECK(in_taken_bytes == 8 && taken[0] == 0x1F && taken[1] == 0xF8 && taken[4] == 0x0B && taken[6] == 105, "DIN IN and a button in one packet: %d bytes",
           in_taken_bytes);
     in_taken_bytes = 0;
     /* PE0: high for 4096 passes, low for 4096 */
@@ -771,7 +669,7 @@ static void test_loop(void)
     CHECK(d[0x80] == 1 && d[0x82] == 1 && d[0x84] == 1, "interrupt counts at 0x80: %d %d %d", d[0x80], d[0x82], d[0x84]);
     CHECK(d[0x86] == 2 && d[0x88] == 1 && d[0x8A] == 1, "read counts at 0x86: %d %d %d", d[0x86], d[0x88], d[0x8A]);
     CHECK(d[0x8C] == 0 && d[0x8D] == 0 && d[0x8F] == 0x03, "I2C status and boot pins");
-    CHECK(d[0x90] == 1 && d[0x96] == 1, "event counts at 0x90: notes %d, wheel %d", d[0x90], d[0x96]);
+    CHECK(d[0x90] == 1 && d[0x96] == 1, "event counts at 0x90: buttons %d, wheel %d", d[0x90], d[0x96]);
     CHECK(d[0xA0] == 0x04 && d[0xA4] == 0x77 && d[0xA8] == 0x50 && d[0xB7] == 0x5F && d[0xBE] == 0x01 && d[0xBF] == 0x23,
           "the last blocks at 0xA0, 0xA8, 0xB8");
     CHECK(d[0xC3] == 0x03, "baselines at 0xC3: %02x", d[0xC3]);
@@ -851,7 +749,7 @@ static int capture(const char *dir, const char *name)
     for (int wi = 0; wi < want_n; wi++) {
         if (want[wi].type == K2_EV_KNOB || want[wi].type == K2_EV_ANALOG)
             continue;
-        if (want[wi].type == K2_EV_BUTTON && k2m_note[want[wi].index] == K2M_NOTE_NONE)
+        if (want[wi].type == K2_EV_BUTTON && k2m_cc_button[want[wi].index] == K2M_CC_NONE)
             continue;
         while (gi < got_n && got[gi].type == K2_EV_KNOB)
             gi++;

@@ -19,7 +19,7 @@ by the 8051 core, timer 0 as the debounce clock, and the time a main-loop
 pass takes.
 
   1. the vectors, and stock's port and interrupt setup with the boot read;
-  2. a button: note on at once, note off after the debounce;
+  2. a button: CC 127 at once, CC 0 after the debounce;
   3. a touch and the wheel;
   4. the encoder blocks of captures/knob1.txt: the relative CCs add up to
      what the reference model (analysis/knob_model.py) decodes, and the
@@ -229,7 +229,7 @@ e = sfr(IOE)
 report(e & 0x80, f"INT0 with PC3 high: PE7 raised (IOE {e:02x})")
 one_pass()
 ev = events()
-report(ev == [(0x09, 0x90, 36, 127)], f"S1 pressed: {ev}")
+report(ev == [(0x0B, 0xB0, 102, 127)], f"S1 pressed: {ev}")
 report(reads[-1][0] == A_IO and reads[-1][2] & 0x80 and not sfr(IOE) & 0x80, "PE7 high while the IO block is read, low after")
 blocks[A_IO] = bytes([0, 0, 0, 0, 0x80, 0, 0])
 irq(0, pc3=1)
@@ -242,7 +242,7 @@ while not ev and passes < 3000:
     passes += 1
     ev = events()
 waited = (sfr(TH0) - t0) & 0xFF
-report(ev == [(0x08, 0x80, 36, 0)] and passes > 20, f"the note off came {passes} passes later: {ev}")
+report(ev == [(0x0B, 0xB0, 102, 0)] and passes > 20, f"the release came {passes} passes later: {ev}")
 report(156 <= waited <= 170, f"after {waited} steps of TH0 (20 ms is 156)")
 
 # ---- 3. a touch, the wheel ----
@@ -363,7 +363,7 @@ report(mem(0xE678, 1)[0] == 0x40 and not sfr(IOE) & 0x80, "it left a STOP behind
 irq(0, pc3=1)
 one_pass()
 ev = events()
-report(ev == [(0x09, 0x90, 44, 127)], f"the next read works: Control pressed {ev}")
+report(ev == [(0x0B, 0xB0, 110, 127)], f"the next read works: Control pressed {ev}")
 
 # ---- 7. the host's events, the debug block ----
 dev.host_send(bytes.fromhex("09 90 24 7F 0B B0 10 41"))
@@ -378,7 +378,7 @@ report((u16(0x80), u16(0x82), u16(0x84)) == (6, 2, N_BLOCKS), f"interrupts: IO {
 report((u16(0x86), u16(0x88), u16(0x8A)) == (n_io, 2, N_BLOCKS) and n_io == 6,
        f"blocks read: IO {u16(0x86)} (with the one at the start), analog {u16(0x88)}, encoders {u16(0x8A)}")
 report((u16(0x90), u16(0x92), u16(0x94), u16(0x96), u16(0x98)) == (3, 2, n_cc, 2, 2),
-       f"events: notes {u16(0x90)}, touch {u16(0x92)}, knob {u16(0x94)}, wheel {u16(0x96)}, jacks {u16(0x98)}")
+       f"events: buttons {u16(0x90)}, touch {u16(0x92)}, knob {u16(0x94)}, wheel {u16(0x96)}, jacks {u16(0x98)}")
 report(u16(0x9E) == 2 and dbg[0x9A] == 0 and dbg[0xC1] == 0 and dbg[0xC2] == 0,
        f"from the host on Controls {u16(0x9E)}; unmapped {dbg[0x9A]}, cut {dbg[0xC1]}, bounces {dbg[0xC2]}")
 report(dbg[0xA0:0xA7] == blocks[A_IO] and dbg[0xA8:0xB8] == caps[-1] and dbg[0xB8:0xC0] == blocks[A_ANALOG][:8],

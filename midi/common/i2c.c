@@ -91,3 +91,21 @@ fail:
     I2CS_SET(I2CS_STOP);
     return st;
 }
+
+#ifdef FWB_I2C_WRITE
+uint8_t i2c_write(uint8_t addr8, volatile __xdata uint8_t *buf, uint8_t len)
+{
+    uint8_t st, i;
+    uint16_t n;
+    I2CS_SET(I2CS_START);
+    st = put(addr8);
+    for (i = 0; st == I2C_OK && i < len; i++)
+        st = put(buf[i]);
+    I2CS_SET(I2CS_STOP); /* stock's no-STOP flag is only for its command 00, which fw-B does not have */
+    for (n = I2C_WAIT_POLLS; (I2CS_GET() & I2CS_STOP) && --n;)
+        ;
+    if (!n && i2c_stop_timeouts != 0xFF)
+        i2c_stop_timeouts++;
+    return st;
+}
+#endif

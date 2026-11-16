@@ -5,8 +5,8 @@
  * Three parts:
  *   kore2_umidi.c  MIDI bytes to and from 4-byte USB-MIDI events (USB MIDI
  *                  1.0, chapter 4). Pure, no USB, unit-tested.
- *   kore2_map.c    fw-B's map: which note or controller each control sends
- *                  on the Controls port (0.9.0). Pure, unit-tested.
+ *   kore2_map.c    fw-B's map: which controller each control sends on the
+ *                  Controls port (0.9.0; buttons as CCs 0.11.0). Pure, unit-tested.
  *   kore2_midi.c   libusb: takes the MIDIStreaming interface from the OS's
  *                  class driver, and moves events on EP2 OUT and EP6 IN.
  *
@@ -72,39 +72,60 @@ int k2m_unpack(const uint8_t ev[4], uint8_t out[3]);
  *                        63 a message)
  *   Knob 1..8 touched    CC 24..31: 127 on touch, 0 on release
  *   Wheel                CC 15, relative: 65 one click right, 63 one left
- *   Buttons              a note each (k2m_note): note on with velocity 127
- *                        when pressed, note off when released
+ *   Buttons              a controller each (k2m_cc_button): 127 when
+ *                        pressed, 0 when released (0.11.0; notes until then)
  *   FS 1, FS 2           CC 64, CC 66: the jack's raw reading, 0..127
  *   PEDAL 1, PEDAL 2     CC 11, CC 4: likewise
  *
  * The rear jacks are raw: which is which, their range and their polarity are
- * not measured yet (OPEN_QUESTIONS C6). */
+ * not measured yet (OPEN_QUESTIONS C6).
+ *
+ * The buttons send controllers, not notes, so that a DAW that takes the
+ * Controls port as a keyboard does not play sounds when a button is pressed.
+ * Their numbers are MIDI's undefined controllers 102..119 and 85..88, so no
+ * button moves a synth's volume, sustain or modulation unmapped.
+ *
+ * From B3 on, the host sets an LED by sending the controller its control
+ * sends back on the Controls port, channel 1 (k2m_led_cc; value 0..127 is
+ * brightness value / 2): a button's or softkey's CC for its LED, a knob's
+ * turn CC (16..23) for its ring, the wheel's CC 15 for its LED (25), and
+ * K2M_CC_BACKLIGHT for the LCD backlight (30). Until the host has set an LED
+ * it follows its own control (lit while held or touched; the wheel's LED and
+ * the backlight lit), and from then on the host's value, until the firmware
+ * restarts (midi/MILESTONES.md B3). */
 #define K2M_CHANNEL 0   /* channel 1 */
 #define K2M_CC_KNOB 16  /* + knob 0..7 */
 #define K2M_CC_TOUCH 24 /* + knob 0..7 */
 #define K2M_CC_WHEEL 15
 #define K2M_REL_ZERO 64 /* a relative CC's "no change" */
 #define K2M_REL_MAX 63  /* the most steps one relative CC carries */
-#define K2M_NOTE_NONE 0xFF
-#define K2M_NOTE_FIRST 36
-#define K2M_NOTE_LAST 57
+#define K2M_CC_NONE 0xFF
+#define K2M_CC_BACKLIGHT 89 /* B3: LED 30, the LCD backlight; no control sends it */
 
-/* The note for each IO bit 0..23 (kore2.h, K2_EV_BUTTON), K2M_NOTE_NONE for
- * the two bits with no button behind them (1 and 7). Softkeys S1..S8 are 36
- * to 43, then Control, Sound, F1, F2, Enter, Esc, Up, Down, Left, Right,
- * Stop, Play, Rec, Listen are 44 to 57. */
-extern const uint8_t k2m_note[24];
+/* The controller for each IO bit 0..23 (kore2.h, K2_EV_BUTTON), K2M_CC_NONE
+ * for the two bits with no button behind them (1 and 7). Softkeys S1..S8 are
+ * 102 to 109, then Control, Sound, F1, F2, Enter, Esc, Up, Down, Left, Right
+ * are 110 to 119, and Stop, Play, Rec, Listen are 85 to 88. */
+extern const uint8_t k2m_cc_button[24];
 /* The printed name of each IO bit's button, NULL for bits 1 and 7. */
 extern const char *const k2m_button_name[24];
 /* The controller for each analog input 0..3 (FS 1, FS 2, PEDAL 1, PEDAL 2). */
 extern const uint8_t k2m_cc_analog[4];
 
-/* The IO bit a note belongs to, or -1. */
-int k2m_note_bit(int note);
+/* The IO bit whose button sends controller cc, or -1. */
+int k2m_button_bit(int cc);
+
+/* B3: the controller that sets each LED 0..31 (kore2.h's LED numbers), and
+ * the LED a controller sets, or -1. */
+extern const uint8_t k2m_led_cc[K2_NUM_LEDS];
+int k2m_cc_led(int cc);
+/* The event that sets LED led to brightness 0..63 (clamped): CC value
+ * 2 * value, 63 as 127. Returns 1, or 0 for an LED out of range. */
+int k2m_led_make(int led, int value, uint8_t ev[4]);
 
 /* Turns one event from the Controls port into the libkore2 event the same
  * control gives under the stock firmware: 1 with *out filled, or 0 if the
- * event is not a control's message (another cable or channel, a note or
+ * event is not a control's message (another cable or channel, a note, a
  * controller the map does not use, a relative CC of 64). An analog value
  * 0..127 is scaled to the 12 bits K2_EV_ANALOG carries. */
 int k2m_map_event(const uint8_t ev[4], k2_event *out);
@@ -112,7 +133,7 @@ int k2m_map_event(const uint8_t ev[4], k2_event *out);
 /* The event fw-B sends for a control change: the inverse of k2m_map_event,
  * for tests and the bench. Knob and wheel values are steps, clamped to
  * +-K2M_REL_MAX; an analog value is 0..4095. Returns 1, or 0 if the control
- * sends nothing (a button with no note, zero steps). */
+ * sends nothing (a bit with no button, zero steps). */
 int k2m_map_make(const k2_event *in, uint8_t ev[4]);
 
 /* ---- the device (kore2_midi.c, libusb) ---- */

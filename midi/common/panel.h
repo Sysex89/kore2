@@ -11,7 +11,7 @@
  *   INT0 (PA0), PC3 low   analog jacks          I2C 0x27,  9 bytes
  *
  * What fw-B does with a block is new: it decodes it here, where stock sends
- * it to the host raw, and queues notes and controllers (map.h).
+ * it to the host raw, and queues controllers (map.h).
  *
  *   Buttons   a press is sent at once; a release only after the bit has
  *             stayed low for 20 ms, as libkore2 does on the host (one press
@@ -30,8 +30,8 @@
  *
  * When the host does not read (no program has the port open), EP6 fills and
  * nothing more can be queued. Buttons, touches and jacks then keep their
- * state, and the difference goes out when there is room, so a note on always
- * gets its note off. Knob and wheel movement is kept only up to one
+ * state, and the difference goes out when there is room, so a press always
+ * gets its release. Knob and wheel movement is kept only up to one
  * message's worth (63 steps) meanwhile. While the device is not configured
  * nothing is kept at all.
  *
@@ -65,8 +65,8 @@ struct fwb_debug_panel {
     uint8_t i2c_errors, i2c_last;               /* 0x8C reads that failed; the last read's status */
     uint8_t i2c_timeouts;                       /* 0x8E of the failures, waits for DONE that ran out */
     uint8_t boot_pins;                          /* 0x8F at panel_init: b0 PA0, b1 PA1, b3 PC3 */
-    uint16_t ev_notes, ev_touch, ev_knob, ev_wheel, ev_analog; /* 0x90 events queued for the host */
-    uint8_t unmapped;                           /* 0x9A changes of an IO bit with no note */
+    uint16_t ev_buttons, ev_touch, ev_knob, ev_wheel, ev_analog; /* 0x90 events queued for the host */
+    uint8_t unmapped;                           /* 0x9A changes of an IO bit with no button */
     uint8_t pins;                               /* 0x9B the same three pins, now */
     uint8_t i2ctl, ioe;                         /* 0x9C the registers, now */
     uint16_t from_host;                         /* 0x9E the host's events on cable 0 (unused until B3) */
@@ -91,6 +91,11 @@ __attribute__((packed))
 #define DBGP (*(volatile __xdata struct fwb_debug_panel *)FX2_XBUF(PANEL_DEBUG_ADDR))
 
 extern volatile uint8_t panel_pending; /* IN_* flags set by the interrupts */
+/* The buttons' debounced state (IO bits 0..23, bit i of byte i / 8: a press
+ * at once, a release 20 ms after the bit went low) and the touch bits as last
+ * read (IO byte 3). B3's LEDs follow them until the host sets an LED. */
+extern __xdata uint8_t panel_btn[3];
+extern __xdata uint8_t panel_touch;
 
 /* After debug_boot(): clears the panel's part of the debug block and marks
  * the block as layout 3. */

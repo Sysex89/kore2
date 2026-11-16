@@ -2,13 +2,13 @@
  * Pure. The firmware's copy is midi/common/map.c. */
 #include "kore2_midi.h"
 
-#define N K2M_NOTE_NONE
-/* IO bit:                          0   1   2   3   4   5   6   7 */
-const uint8_t k2m_note[24] = {47, N, 44, 48, 46, 49, 45, N,
-                              /*    8   9  10  11  12  13  14  15 */
-                              53, 51, 50, 52, 57, 56, 55, 54,
-                              /*   16  17  18  19  20  21  22  23 */
-                              39, 38, 37, 36, 40, 41, 42, 43};
+#define N K2M_CC_NONE
+/* IO bit:                                0    1    2    3    4    5    6   7 */
+const uint8_t k2m_cc_button[24] = {113, N, 110, 114, 112, 115, 111, N,
+                                   /*     8    9   10   11   12   13   14   15 */
+                                   119, 117, 116, 118, 88, 87, 86, 85,
+                                   /*    16   17   18   19   20   21   22   23 */
+                                   105, 104, 103, 102, 106, 107, 108, 109};
 #undef N
 
 const char *const k2m_button_name[24] = {"F2", NULL, "Control", "Enter", "F1", "Esc", "Sound", NULL,
@@ -17,10 +17,34 @@ const char *const k2m_button_name[24] = {"F2", NULL, "Control", "Enter", "F1", "
 
 const uint8_t k2m_cc_analog[4] = {64, 66, 11, 4};
 
-int k2m_note_bit(int note)
+/* LED -> CC (B3). tests/test_map.c derives it again from kore2.h's LED tables. */
+const uint8_t k2m_led_cc[K2_NUM_LEDS] = {104, 22, 18, 108, 105, 23, 19, 109, 102, 20, 16, 106, 103, 21, 17, 107,
+                                         116, 88, 118, 87, 117, 86, 119, 85, 114, 15, 110, 112, 113, 115, 89, 111};
+
+int k2m_cc_led(int cc)
+{
+    for (int i = 0; i < K2_NUM_LEDS; i++)
+        if (k2m_led_cc[i] == cc)
+            return i;
+    return -1;
+}
+
+int k2m_led_make(int led, int value, uint8_t ev[4])
+{
+    if (led < 0 || led >= K2_NUM_LEDS)
+        return 0;
+    value = value < 0 ? 0 : value > K2_LED_MAX ? K2_LED_MAX : value;
+    ev[0] = (uint8_t)(K2M_CABLE_CONTROLS << 4 | 0xB);
+    ev[1] = 0xB0 | K2M_CHANNEL;
+    ev[2] = k2m_led_cc[led];
+    ev[3] = (uint8_t)(value == K2_LED_MAX ? 127 : value * 2);
+    return 1;
+}
+
+int k2m_button_bit(int cc)
 {
     for (int bit = 0; bit < 24; bit++)
-        if (k2m_note[bit] == note)
+        if (k2m_cc_button[bit] == cc)
             return bit;
     return -1;
 }
@@ -30,15 +54,13 @@ int k2m_map_event(const uint8_t ev[4], k2_event *out)
     if (K2M_CABLE(ev) != K2M_CABLE_CONTROLS || (ev[1] & 0x0F) != K2M_CHANNEL)
         return 0;
     int kind = ev[1] & 0xF0, d1 = ev[2] & 0x7F, d2 = ev[3] & 0x7F;
-    if (kind == 0x90 || kind == 0x80) {
-        int bit = k2m_note_bit(d1);
-        if (bit < 0)
-            return 0;
-        *out = (k2_event){K2_EV_BUTTON, bit, kind == 0x90 && d2 > 0};
-        return 1;
-    }
     if (kind != 0xB0)
         return 0;
+    int bit = k2m_button_bit(d1);
+    if (bit >= 0) {
+        *out = (k2_event){K2_EV_BUTTON, bit, d2 >= 64};
+        return 1;
+    }
     if (d1 >= K2M_CC_KNOB && d1 < K2M_CC_KNOB + K2_NUM_KNOBS) {
         if (d2 == K2M_REL_ZERO)
             return 0;
@@ -75,10 +97,9 @@ int k2m_map_make(const k2_event *in, uint8_t ev[4])
     int status = 0xB0 | K2M_CHANNEL, d1, d2;
     switch (in->type) {
     case K2_EV_BUTTON:
-        if (in->index < 0 || in->index > 23 || k2m_note[in->index] == K2M_NOTE_NONE)
+        if (in->index < 0 || in->index > 23 || k2m_cc_button[in->index] == K2M_CC_NONE)
             return 0;
-        status = (in->value ? 0x90 : 0x80) | K2M_CHANNEL;
-        d1 = k2m_note[in->index];
+        d1 = k2m_cc_button[in->index];
         d2 = in->value ? 127 : 0;
         break;
     case K2_EV_KNOB:

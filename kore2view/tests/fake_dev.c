@@ -29,6 +29,10 @@ void b1_pass(void); /* midi/b1/b1.c's main loop, one pass */
 #include "panel.h"
 void b2_pass(void); /* midi/b2/b2.c's */
 #endif
+#if FWB >= 3
+#include "leds.h"
+void b3_pass(void); /* midi/b3/b3.c's */
+#endif
 #else
 #include "ep1.h"
 #include "fx2regs.h"
@@ -155,20 +159,31 @@ static void clone_boot(void)
 #if FWB >= 2
     panel_debug_boot();
 #endif
+#if FWB >= 3
+    leds_debug_boot();
+#endif
     usb_renumerate();
     usb_ep_init();
     umidi_init();
 #if FWB >= 1
     din_init();
 #endif
+#if FWB >= 3
+    leds_boot_config();
+#endif
 #if FWB >= 2
     panel_init();
+#endif
+#if FWB >= 3
+    leds_init();
 #endif
 }
 
 static void clone_pass(void)
 {
-#if FWB >= 2
+#if FWB >= 3
+    b3_pass();
+#elif FWB >= 2
     b2_pass();
 #elif FWB >= 1
     b1_pass();

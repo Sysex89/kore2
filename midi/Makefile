@@ -29,8 +29,11 @@ CFLAGS ?= -Wall -Wextra -O1 -g
 COMMON_B0 = common/usb.c common/desc.c common/delay.c common/umidi.c common/debug.c
 COMMON_B1 = $(COMMON_B0) common/din.c
 COMMON_B2 = $(COMMON_B1) common/i2c.c common/knob.c common/map.c common/panel.c
+COMMON_B3 = $(COMMON_B2) common/leds.c
+# B3 is the first image with an I2C write (i2c.h); B2 links none
+DEFS_B3 = -DFWB_I2C_WRITE
 COMMON_H = $(wildcard common/*.h)
-MILESTONES = b0 b1 b2
+MILESTONES = b0 b1 b2 b3
 
 all: $(patsubst %,build/%.ihx,$(MILESTONES))
 
@@ -40,7 +43,7 @@ build:
 # One image per milestone: build/<m>.ihx from <m>/<m>.c and COMMON_<M>, with
 # bcdDevice 0xB000 + its number (common/desc.h).
 define image
-$(1)_FLAGS = $$(SDFLAGS) -DFWB_BCD=0xB00$(2)
+$(1)_FLAGS = $$(SDFLAGS) -DFWB_BCD=0xB00$(2) $$(DEFS_$(3))
 $(1)_REL = build/$(1)/$(1).rel $$(patsubst common/%.c,build/$(1)/%.rel,$$(COMMON_$(3)))
 build/$(1):
 	mkdir -p $$@
@@ -56,6 +59,7 @@ endef
 $(eval $(call image,b0,0,B0))
 $(eval $(call image,b1,1,B1))
 $(eval $(call image,b2,2,B2))
+$(eval $(call image,b3,3,B3))
 
 # Host tests: the C under gcc against a mock register file (FX2_HOST_TEST).
 build/test_usb: tests/test_usb.c common/usb.c common/desc.c $(COMMON_H) | build
@@ -75,23 +79,30 @@ build/test_knob: tests/test_knob.c common/knob.c $(K2)/src/kore2_knob.c $(COMMON
 TEST_PANEL_C = tests/test_panel.c b2/b2.c common/panel.c common/i2c.c common/knob.c common/map.c common/din.c \
 	common/umidi.c common/usb.c common/desc.c common/debug.c
 TEST_PANEL_K2 = $(K2)/src/kore2_map.c $(K2)/src/kore2_proto.c $(K2)/src/kore2_knob.c
-build/test_panel: $(TEST_PANEL_C) $(TEST_PANEL_K2) tests/model.h $(COMMON_H) $(K2)/include/kore2_midi.h | build
+build/test_panel: $(TEST_PANEL_C) $(TEST_PANEL_K2) tests/model.h tests/psoc.h $(COMMON_H) $(K2)/include/kore2_midi.h | build
 	$(CC) $(CFLAGS) -DFX2_HOST_TEST -Icommon -I$(K2)/include -o $@ $(TEST_PANEL_C) $(TEST_PANEL_K2) -lm
+# The LEDs with b3/b3.c's pass, the PSoCs now taking writes, and libkore2's
+# LED tables and map.
+TEST_LEDS_C = tests/test_leds.c b3/b3.c common/leds.c $(filter-out tests/test_panel.c b2/b2.c,$(TEST_PANEL_C))
+build/test_leds: $(TEST_LEDS_C) $(TEST_PANEL_K2) tests/model.h tests/psoc.h $(COMMON_H) $(K2)/include/kore2_midi.h | build
+	$(CC) $(CFLAGS) -DFX2_HOST_TEST -DFWB_I2C_WRITE -Icommon -I$(K2)/include -o $@ $(TEST_LEDS_C) $(TEST_PANEL_K2) -lm
 
-test: build/test_usb build/test_umidi build/test_din build/test_knob build/test_panel
+test: build/test_usb build/test_umidi build/test_din build/test_knob build/test_panel build/test_leds
 	./build/test_usb
 	./build/test_umidi
 	./build/test_din
 	./build/test_knob ../captures
 	./build/test_panel ../captures
+	./build/test_leds
 
 # The real image in SDCC's 8051 simulator (needs s51 from the sdcc package).
-sim: build/b0.ihx build/b1.ihx build/b2.ihx
+sim: build/b0.ihx build/b1.ihx build/b2.ihx build/b3.ihx
 	python3 -I tests/sim_b0.py build/b0.ihx build/b0/b0.rst
 	python3 -I tests/sim_b1.py build/b1.ihx build/b1/b1.rst
 	python3 -I tests/sim_b2.py build/b2.ihx build/b2/b2.rst
+	python3 -I tests/sim_b3.py build/b3.ihx build/b3/b3.rst
 
 clean:
-	rm -f build/*.ihx build/test_* build/b0/* build/b1/* build/b2/*
+	rm -f build/*.ihx build/test_* build/b0/* build/b1/* build/b2/* build/b3/*
 
 .PHONY: all test sim clean

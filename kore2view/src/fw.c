@@ -38,7 +38,8 @@ enum { EE_ST_START, EE_ST_PROBE, EE_ST_DUMP, EE_ST_DONE, EE_ST_NOCHIP, EE_ST_FAI
 #define B0_ID "KORE2-FW-B B0 usb-midi loopback"
 #define B1_ID "KORE2-FW-B B1 usb-midi din"
 #define B2_ID "KORE2-FW-B B2 usb-midi controls"
-#define FWB_DBG_LEN 0xD0   /* layout 3 (B2): the panel's part ends there (midi/common/panel.h); B0 and B1 stop at 0x80 */
+#define B3_ID "KORE2-FW-B B3 usb-midi leds"
+#define FWB_DBG_LEN 0x100  /* layout 4 (B3): the LEDs' part ends there (midi/common/leds.h); layout 3 (B2) at 0xD0, B0 and B1 at 0x80 */
 #define FWB_REST_MS 3000   /* B2: how long the Controls port must stay silent with nobody at the panel */
 #define FWB_DRIVER_MS 3000 /* how long the OS's class driver gets to bind after an enumeration */
 #define FWB_QUIET_MS 500   /* an echo is back within a millisecond, a looped byte after 320 us on the wire */
@@ -104,6 +105,7 @@ int fw_scan(const char *dir, fw_entry *out, int max)
                   : k2_image_has(&im, B0_ID) ? FW_TEST_B0
                   : k2_image_has(&im, B1_ID) ? FW_TEST_B1
                   : k2_image_has(&im, B2_ID) ? FW_TEST_B2
+                  : k2_image_has(&im, B3_ID) ? FW_TEST_B3
                                              : FW_TEST_NONE;
     }
     SDL_free(names);
@@ -133,6 +135,7 @@ const char *fw_test_name(fw_test t)
            : t == FW_TEST_B0 ? "B0 USB-MIDI echo check"
            : t == FW_TEST_B1 ? "B1 MIDI DIN check"
            : t == FW_TEST_B2 ? "B2 controls check"
+           : t == FW_TEST_B3 ? "B3 LED check"
            : t == FW_TEST_RESCUE ? "rescue through the bare chip"
                              : "load + verify only";
 }
@@ -1587,8 +1590,8 @@ static int led_walk(fw_worker *w, const k2_fx2_info *last, unsigned bcd)
     return rc;
 }
 
-/* Arms M4's question: Play on the clone for "every LED matched", Stop for
- * "not", then the controls check (next). */
+/* Arms the LED walk's question (M4, B3): Play on the image for "every LED
+ * matched", Stop for "not", then the controls check (next). */
 static void arm_answer(fw_worker *w, int idx, int next)
 {
     SDL_LockMutex(w->lock);
@@ -1600,7 +1603,7 @@ static void arm_answer(fw_worker *w, int idx, int next)
                 sizeof w->st.prompt);
     SDL_UnlockMutex(w->lock);
     set_check(w, idx, CK_RUN, "PLAY = all matched, STOP = not");
-    wlog(w, "M4: did every LED light as the screen showed? Press PLAY for yes, STOP for no (on the KORE 2)");
+    wlog(w, "LED walk: did every LED light as the screen showed? Press PLAY for yes, STOP for no (on the KORE 2)");
 }
 
 /* ---- M5: the display ---- */
@@ -1998,6 +2001,8 @@ enum { CB_RAMTEST, CB_LOAD, CB_REENUM, CB_DESCS, CB_DRIVER, CB_PORT1, CB_PORT2, 
 enum { CB1_LONG = CB_PORT2 + 1, CB1_PEEK, CB1_AGAIN, CB1_REPLUG };
 /* B2's is B1's with the controls before the replug; its CB_PORT1 is the Controls port at rest. */
 enum { CB2_CONTROLS = CB1_AGAIN + 1, CB2_REPLUG };
+/* B3's is B2's with the LED walk's question before the controls. */
+enum { CB3_LEDS = CB1_AGAIN + 1, CB3_CONTROLS, CB3_REPLUG };
 
 /* The bcdDevice a fw-B image will report, from its own device descriptor
  * (class 0, 1209:0001; midi/common/desc.c), or -1. */
@@ -2161,6 +2166,8 @@ typedef struct {
     unsigned got_ev[2], got_b[2];   /* and what it sent */
     unsigned got_other;             /* events on a cable that is no port */
     int failed;                     /* a transfer failed: the rest of the session is skipped */
+    unsigned led_cc;                /* B3: the CCs of the LED walk, of sent_ev[0] */
+    int walked;                     /* B3: the walk ran to its end */
 } fwb_run;
 
 #define FWB_EV_MAX 700 /* the long SysEx is 668 events */
@@ -2393,7 +2400,7 @@ static void fwb_log_block(fw_worker *w, const uint8_t *d)
     wlog(w, "%s I2C: %u reads failed (%u of them timed out), the last read's status %u, %u waits for STOP ran out; I2CTL %02x "
             "(%s)",
          tag, d[0x8C], d[0x8E], d[0x8D], d[0xC0], d[0x9C], d[0x9C] & 1 ? "400 kHz" : "100 kHz");
-    wlog(w, "%s events to the host: %u notes, %u touches, %u knob, %u wheel, %u jacks; %u changes of a bit with no button; "
+    wlog(w, "%s events to the host: %u buttons, %u touches, %u knob, %u wheel, %u jacks; %u changes of a bit with no button; "
             "%u bounces merged; movement cut %u times; %u events from the host on Controls",
          tag, le16(d + 0x90), le16(d + 0x92), le16(d + 0x94), le16(d + 0x96), le16(d + 0x98), d[0x9A], d[0xC2], d[0xC1],
          le16(d + 0x9E));
@@ -2403,6 +2410,15 @@ static void fwb_log_block(fw_worker *w, const uint8_t *d)
     wlog_hex(w, "  last IO block", d + 0xA0, 7);
     wlog_hex(w, "  last encoder block", d + 0xA8, 16);
     wlog_hex(w, "  last analog block", d + 0xB8, 8);
+    if (d[4] < 4 || d[3] < '3')
+        return;
+    /* layout 4 (B3 on): the LEDs, midi/common/leds.h */
+    wlog(w, "%s LEDs: %u I2C writes, %u failed (the last's status %u, the last failed address %02x); touch config status %u; "
+            "sweep %u passes, flags %02x (b0 over, b1 half speed)",
+         tag, le16(d + 0xD0), d[0xD2], d[0xD3], d[0xD4], d[0xD5], le16(d + 0xD6), d[0xD8]);
+    wlog(w, "%s LEDs: %u CCs from the host set an LED, %u events on Controls set none; set by the host %02x %02x %02x %02x",
+         tag, le16(d + 0xDA), d[0xD9], d[0xDC], d[0xDD], d[0xDE], d[0xDF]);
+    wlog_hex(w, "  LEDs as last written", d + 0xE0, 32);
 }
 
 /* B2: the Controls port with nobody at the panel. The PSoCs' heartbeats and
@@ -2473,12 +2489,112 @@ static void fwb_rest(fw_worker *w, fwb_run *r, int idx)
         set_check(w, idx, CK_PASS, "no echo, silent for %d s", FWB_REST_MS / 1000);
 }
 
+/* Reads the device for ms, counting what comes (fw-B sends nothing unless a
+ * control moves; the peek holds the counts against the device's). */
+static void fwb_drain(fw_worker *w, fwb_run *r, unsigned ms)
+{
+    Uint64 t_end = SDL_GetTicks() + ms;
+    while (!quitting(w) && !r->failed && SDL_GetTicks() < t_end) {
+        uint8_t in[4 * K2M_PACKET_EVENTS];
+        int m = k2m_recv(r->d, in, K2M_PACKET_EVENTS, 50);
+        if (m < 0) {
+            wlog(w, "fw-B: reading from the device failed (libusb error %d)", m);
+            r->failed = 1;
+            break;
+        }
+        for (int i = 0; i < m; i++) {
+            const uint8_t *e = in + 4 * i;
+            int c = K2M_CABLE(e);
+            if (c > 1)
+                r->got_other++;
+            else {
+                uint8_t b[3];
+                r->got_ev[c]++;
+                r->got_b[c] += (unsigned)k2m_unpack(e, b);
+            }
+            wlog(w, "fw-B during the walk: event %02x %02x %02x %02x", e[0], e[1], e[2], e[3]);
+        }
+    }
+}
+
+/* B3: the LEDs, as CCs on the Controls port (kore2_midi.h, k2m_led_make):
+ * n LEDs from led[], each to value. 0 if the device took them. */
+static int fwb_leds(fw_worker *w, fwb_run *r, const int *led, int n, int value)
+{
+    uint8_t ev[4 * K2_NUM_LEDS];
+    for (int i = 0; i < n; i++)
+        k2m_led_make(led[i], value, ev + 4 * i);
+    int took = k2m_send(r->d, ev, (size_t)n, 2000);
+    if (took > 0) {
+        r->sent_ev[0] += (unsigned)took;
+        r->sent_b[0] += 3u * (unsigned)took;
+        r->led_cc += (unsigned)took;
+    }
+    if (took != n) {
+        wlog(w, "fw-B walk: the device took %d of %d LED events", took, n);
+        r->failed = 1;
+        return -1;
+    }
+    return 0;
+}
+
+/* B3: M4's walk with fw-B's MIDI: every LED is taken from the panel and set
+ * dark, then each alone at 63 for WALK_MS, then all at 63, then all dark,
+ * while the screen marks the control each should light. The firmware takes
+ * the LEDs from the panel for good once the host sets them, so this runs
+ * before the peek: its restart gives the panel's LEDs back for the controls
+ * check. 0 if it ran. */
+static int fwb_walk(fw_worker *w, fwb_run *r, int idx)
+{
+    int all[K2_NUM_LEDS];
+    for (int i = 0; i < K2_NUM_LEDS; i++)
+        all[i] = i;
+    set_check(w, idx, CK_RUN, "watch the panel and the screen");
+    wlog(w, "B3 walk: every LED dark, then each alone at 63 for %u ms, index 0..31, then all at 63 for %u ms, as CCs on "
+            "the Controls port",
+         WALK_MS, WALK_ALL_MS);
+    if (fwb_leds(w, r, all, K2_NUM_LEDS, 0))
+        return -1;
+    fwb_drain(w, r, 200);
+    uint8_t led[K2_NUM_LEDS];
+    for (int i = 0; i < K2_NUM_LEDS && !r->failed && !quitting(w); i++) {
+        char name[40], prompt[120];
+        led_name(i, name, sizeof name);
+        snprintf(prompt, sizeof prompt, "LED walk %d/32: LED %d = %s. Does the panel match the screen?", i + 1, i, name);
+        memset(led, 0, sizeof led);
+        led[i] = K2_LED_MAX;
+        int pair[2] = {i ? i - 1 : 0, i};
+        if (i && fwb_leds(w, r, pair, 1, 0))
+            break;
+        if (fwb_leds(w, r, pair + 1, 1, K2_LED_MAX))
+            break;
+        show_leds(w, led, prompt);
+        fwb_drain(w, r, WALK_MS);
+    }
+    if (!r->failed && !quitting(w)) {
+        memset(led, K2_LED_MAX, sizeof led);
+        if (!fwb_leds(w, r, all, K2_NUM_LEDS, K2_LED_MAX)) {
+            show_leds(w, led, "LED walk: all 32 LEDs at 63");
+            fwb_drain(w, r, WALK_ALL_MS);
+        }
+    }
+    if (!r->failed)
+        fwb_leds(w, r, all, K2_NUM_LEDS, 0);
+    show_leds(w, NULL, NULL);
+    r->walked = !r->failed && !quitting(w);
+    wlog(w, r->walked ? "B3 walk: done, %u CCs sent, all LEDs dark until the firmware restarts" : "B3 walk: stopped after %u CCs",
+         r->led_cc);
+    if (!r->walked)
+        set_check(w, idx, CK_FAIL, "walk failed (see log)");
+    return r->walked ? 0 : -1;
+}
+
 /* The peek, and its counters against what this session sent and got back. */
 static void fwb_peek(fw_worker *w, k2_fx2 *f, int idx, const fwb_run *r, int level, int session)
 {
     uint8_t d[FWB_DBG_LEN];
     char magic[5] = {'K', '2', 'B', (char)('0' + level), 0};
-    int b1 = level >= 1, layout = level >= 2 ? 3 : 2;
+    int b1 = level >= 1, layout = level >= 3 ? 4 : level >= 2 ? 3 : 2;
     set_check(w, idx, CK_RUN, NULL);
     cb_ctx cc = {w, -1, -1};
     k2_fx2_cb cb = {cb_log, NULL, &cc};
@@ -2555,8 +2671,29 @@ static void fwb_peek(fw_worker *w, k2_fx2 *f, int idx, const fwb_run *r, int lev
         set_check(w, idx, CK_FAIL, "%u from the host, %u sent", le16(d + 0x9E), r->sent_ev[0]);
     else if (d[0x9A] || d[0xC1])
         set_check(w, idx, CK_FAIL, "%u unmapped changes, %u cut", d[0x9A], d[0xC1]);
-    else
+    else if (level < 3)
         set_check(w, idx, CK_PASS, "IO %u, enc %u, analog %u reads; I2C ok", r_io, r_erp, r_an);
+    if (level < 3 || get_check(w, idx) == CK_FAIL)
+        return;
+    /* B3: the LEDs. The touch config and every write acknowledged; the sweep
+     * as long as M4's on the unit (137 passes, twice that with S5 held); the
+     * walk's CCs all taken as LEDs, and the rest test's note on and off as
+     * events that set none. */
+    unsigned writes = le16(d + 0xD0), sweep = le16(d + 0xD6), set = le16(d + 0xDA);
+    unsigned want_sweep = d[0xD8] & 2 ? 273 : 137, notes = r->sent_ev[0] - r->led_cc;
+    int owned_all = d[0xDC] == 0xFF && d[0xDD] == 0xFF && d[0xDE] == 0xFF && d[0xDF] == 0xFF;
+    wlog(w, "fw-B: the bench sent %u LED CCs and %u other events to Controls; the device took %u as LEDs and dropped %u",
+         r->led_cc, notes, set, d[0xD9]);
+    if (d[0xD2] || d[0xD5])
+        set_check(w, idx, CK_FAIL, "LED writes: %u failed, config %u", d[0xD2], d[0xD5]);
+    else if (!(d[0xD8] & 1) || sweep != want_sweep)
+        set_check(w, idx, CK_FAIL, "sweep %u passes, %s", sweep, d[0xD8] & 1 ? "over" : "NOT over");
+    else if (set != r->led_cc || d[0xD9] != notes)
+        set_check(w, idx, CK_FAIL, "LED CCs %u of %u, dropped %u", set, r->led_cc, d[0xD9]);
+    else if (r->walked && !owned_all)
+        set_check(w, idx, CK_FAIL, "LEDs set: %02x%02x%02x%02x", d[0xDC], d[0xDD], d[0xDE], d[0xDF]);
+    else
+        set_check(w, idx, CK_PASS, "%u LED writes ok, sweep %u, %u CCs", writes, sweep, set);
 }
 
 static void fwb_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, const k2_image *im, int level)
@@ -2582,6 +2719,8 @@ static void fwb_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, co
         set_check(w, CB_PORT2, CK_SKIP, NULL);
         if (b1)
             set_check(w, CB1_LONG, CK_SKIP, NULL);
+        if (level >= 3)
+            set_check(w, CB3_LEDS, CK_SKIP, NULL);
     } else {
         wlog(w, "fw-B: the bench holds the MIDI interface (EP2 OUT, EP6 IN); the OS's driver is detached meanwhile");
         uint8_t stale[4 * K2M_PACKET_EVENTS];
@@ -2612,6 +2751,12 @@ static void fwb_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, co
             else
                 fwb_long(w, &r, CB1_LONG);
         }
+        if (level >= 3) {
+            if (r.failed)
+                set_check(w, CB3_LEDS, CK_SKIP, NULL);
+            else
+                fwb_walk(w, &r, CB3_LEDS);
+        }
         k2m_close(r.d);
         wlog(w, "fw-B: MIDI interface released; the OS's driver was asked to bind again");
     }
@@ -2627,8 +2772,10 @@ static void fwb_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, co
     k2_fx2_info again;
     f = clone_back(w, &at, bcd, i_again, &again);
     if (!f) {
+        if (level >= 3 && get_check(w, CB3_LEDS) == CK_RUN)
+            set_check(w, CB3_LEDS, CK_SKIP, NULL);
         if (level >= 2)
-            set_check(w, CB2_CONTROLS, CK_SKIP, NULL);
+            set_check(w, level >= 3 ? CB3_CONTROLS : CB2_CONTROLS, CK_SKIP, NULL);
         return;
     }
     int driver2 = fwb_driver(w, f, -1, "after the restart");
@@ -2637,7 +2784,11 @@ static void fwb_checks(fw_worker *w, const k2_fx2_info *before, unsigned bcd, co
     k2_fx2_close(f);
     /* B2: the controls, through the live view, which takes the device once
      * this job lets it (source.c reads fw-B's MIDI from B2 on). */
-    if (level >= 2)
+    if (level >= 3 && r.walked)
+        arm_answer(w, CB3_LEDS, CB3_CONTROLS); /* PLAY/STOP for the walk, then the controls */
+    else if (level >= 3)
+        arm_controls(w, CB3_CONTROLS);
+    else if (level >= 2)
         arm_controls(w, CB2_CONTROLS);
 }
 
@@ -3206,6 +3357,11 @@ static void load_and_check(fw_worker *w)
                                      "Descriptors = the image's", "OS MIDI driver bound",     "Controls port: at rest",
                                      "Port 2 loop: note, SysEx",  "Port 2 loop: long SysEx",  "Peek: K2B2, panel reads",
                                      "Restarts after the peek",   "Controls send MIDI",       "Replug: stock is back"};
+    static const char *const b3[] = {"RAM write test (256 B)",   "Load + 16 KB verify",      "Comes back as USB-MIDI",
+                                     "Descriptors = the image's", "OS MIDI driver bound",     "Controls port: at rest",
+                                     "Port 2 loop: note, SysEx",  "Port 2 loop: long SysEx",  "Peek: K2B3, LED writes",
+                                     "Restarts after the peek",   "LEDs: panel = screen",     "Controls send MIDI",
+                                     "Replug: stock is back"};
     static const char *const sm[] = {"RAM write test (256 B)",  "Load + 16 KB verify",     "Chip's own USB device",
                                      "Peek through it: K2SM",   "Chip's device, again",    "Backup file (u101-*.bin)",
                                      "Load v8 from the backup", "v8 runs: press a button", "Replug: stock is back"};
@@ -3221,9 +3377,10 @@ static void load_and_check(fw_worker *w)
                 : e->test == FW_TEST_M4 ? 4
                                         : 3; /* for m3_checks */
     int clone = e->test == FW_TEST_M1 || e->test == FW_TEST_M2 || inputs;
-    int fwb = e->test == FW_TEST_B0 || e->test == FW_TEST_B1 || e->test == FW_TEST_B2; /* fw-B: no stock to compare with */
-    int fwb_level = e->test == FW_TEST_B2 ? 2 : e->test == FW_TEST_B1 ? 1 : 0;
-    int reports = inputs || e->test == FW_TEST_B2; /* the live view shows the image's controls */
+    int fwb = e->test == FW_TEST_B0 || e->test == FW_TEST_B1 || e->test == FW_TEST_B2 ||
+              e->test == FW_TEST_B3; /* fw-B: no stock to compare with */
+    int fwb_level = e->test == FW_TEST_B3 ? 3 : e->test == FW_TEST_B2 ? 2 : e->test == FW_TEST_B1 ? 1 : 0;
+    int reports = inputs || e->test == FW_TEST_B2 || e->test == FW_TEST_B3; /* the live view shows the image's controls */
     int safe = e->test == FW_TEST_SAFEMODE;
     int ep1 = e->test == FW_TEST_M2 || inputs; /* compares EP1 with stock */
     char title[sizeof w->st.title];
@@ -3276,6 +3433,9 @@ static void load_and_check(fw_worker *w)
     } else if (e->test == FW_TEST_B2) {
         SET_CHECKS(w, title, b2);
         replug = CB2_REPLUG;
+    } else if (e->test == FW_TEST_B3) {
+        SET_CHECKS(w, title, b3);
+        replug = CB3_REPLUG;
     } else if (e->test == FW_TEST_RESCUE) {
         SET_CHECKS(w, title, rescue);
         w->m5_replug = 0;
@@ -3437,7 +3597,8 @@ static void job_load(fw_worker *w)
     /* B2 too: from B2 on the live view reads fw-B's MIDI, and would take the
      * interface the bench's own session needs. */
     int hold = w->entry.test == FW_TEST_M2 || w->entry.test == FW_TEST_M3 || w->entry.test == FW_TEST_M4 ||
-               w->entry.test == FW_TEST_M5 || w->entry.test == FW_TEST_M6 || w->entry.test == FW_TEST_B2;
+               w->entry.test == FW_TEST_M5 || w->entry.test == FW_TEST_M6 || w->entry.test == FW_TEST_B2 ||
+               w->entry.test == FW_TEST_B3;
     if (hold)
         hold_source(w); /* if it fails, the EP1 session's claim fails and says so */
     load_and_check(w);
@@ -3474,7 +3635,7 @@ static void job_peek(fw_worker *w)
                  (unsigned long)le32(b + 8));
         if (running == FW_TEST_M1 || running == FW_TEST_M2 || running == FW_TEST_M3 || running == FW_TEST_M4 ||
             running == FW_TEST_M5 || running == FW_TEST_M6 || running == FW_TEST_B0 || running == FW_TEST_B1 ||
-            running == FW_TEST_B2)
+            running == FW_TEST_B2 || running == FW_TEST_B3)
             wlog(w, "the clone restarts after the peek and renumerates");
     }
     k2_fx2_close(f);
@@ -3564,8 +3725,8 @@ void fw_observe_source(fw_worker *w, const fw_seen *s)
     SDL_LockMutex(w->lock);
     if (s->live && is_clone_bcd(s->bcd))
         w->seen_down = s->down;
-    if (w->ans_watch && s->live && is_clone_bcd(s->bcd)) {
-        /* M4: a press of Play or Stop on the clone, not one already held when armed */
+    if (w->ans_watch && ours) {
+        /* M4, B3: a press of Play or Stop on the image, not one already held when armed */
         if (!w->ans_based) {
             w->ans_down = s->down;
             w->ans_based = 1;
@@ -3658,13 +3819,13 @@ void fw_observe_source(fw_worker *w, const fw_seen *s)
     if (ans >= 0) {
         if (ans_state == CK_PASS) {
             set_check(w, ans, CK_PASS, "PLAY: every LED matched");
-            wlog(w, "M4: the person pressed PLAY: every LED lit as the screen showed");
+            wlog(w, "LED walk: the person pressed PLAY: every LED lit as the screen showed");
         } else if (ans_state == CK_FAIL) {
             set_check(w, ans, CK_FAIL, "STOP: say which LED was wrong");
-            wlog(w, "M4: the person pressed STOP: some LED did not light as the screen showed");
+            wlog(w, "LED walk: the person pressed STOP: some LED did not light as the screen showed");
         } else {
             set_check(w, ans, CK_FAIL, "no answer before the replug");
-            wlog(w, "M4: stock came back before PLAY or STOP was pressed");
+            wlog(w, "LED walk: stock came back before PLAY or STOP was pressed");
             if (ans_next >= 0)
                 set_check(w, ans_next, CK_SKIP, "stock came back first");
             ans_next = -1;

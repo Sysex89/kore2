@@ -7,22 +7,28 @@ This tree is separate from `fw/` (fw-A, the stock-compatible clone). It started 
 ## Build and test
 
 ```
-make -C midi          # build/b0.ihx, build/b1.ihx, build/b2.ihx (needs sdcc)
+make -C midi          # build/b0.ihx .. build/b3.ihx (needs sdcc)
 make -C midi test     # host tests under gcc (the knob and panel tests read ../captures and link libkore2's sources)
-make -C midi sim      # the real images in ucsim (s51, from the sdcc package); B2's run takes some minutes
+make -C midi sim      # the real images in ucsim (s51, from the sdcc package); B2's and B3's runs take some minutes
 ```
 
 ## On the bench (kore2view), from 2026-11-10
 
-`kore2view` lists `midi/build/*.ihx` in its firmware dropdown and runs each image's checks, as it does for fw-A: `sudo kore2view/kore2view --detach`, pick `b0.ihx`, `b1.ihx` or `b2.ihx`, LOAD twice, wait about 15 s, replug, press a button, SAVE LOG. For B1 and B2 plug the cable from MIDI OUT to MIDI IN first. The checks and what they send are in `kore2view/README.md` ("Firmware bench"); the log decodes the debug block with every counter named. `b1.ihx` passed on the unit this way on 2026-11-11 (MILESTONES.md, "The bench for fw-B"). The hand-run commands below are the earlier way, kept because they also show the OS's own MIDI ports (`amidi -l`) at work.
+`kore2view` lists `midi/build/*.ihx` in its firmware dropdown and runs each image's checks, as it does for fw-A: `sudo kore2view/kore2view --detach`, pick `b0.ihx` .. `b3.ihx`, LOAD twice, wait about 15 s, replug, press a button, SAVE LOG. For B1 on, plug the cable from MIDI OUT to MIDI IN first. The checks and what they send are in `kore2view/README.md` ("Firmware bench"); the log decodes the debug block with every counter named. `b1.ihx` passed on the unit this way on 2026-11-11 (MILESTONES.md, "The bench for fw-B"). The hand-run commands below are the earlier way, kept because they also show the OS's own MIDI ports (`amidi -l`) at work.
+
+## B3: the LEDs
+
+B3 is B2 plus the 32 LEDs. After NI's startup sweep each LED follows its own control (a button while held, a ring while its knob is touched; the wheel's LED and the backlight on) until the host sets it by sending that control's CC back on the Controls port, channel 1, value 0..127 for brightness 0..63; the backlight's CC is 89. From then on that LED is the host's until the firmware restarts. MILESTONES.md (B3) has the rules; the tester's steps are in the top README ("Test firmware B3").
+
+By hand, after `sudo tools/kore2_load load midi/build/b3.ihx --yes-load-ram`: `amidi -p $CTL -S "B0 56 7F"` lights Play (CC 86), `amidi -p $CTL -S "B0 59 00"` turns the backlight off (CC 89), `amidi -p $CTL -S "B0 10 40"` sets knob 1's ring to half.
 
 ## B2: the controls send MIDI
 
-B2 makes port 1, "Controls", the panel: buttons are notes, and the knobs, their touch sensors, the wheel and the rear jacks are controllers, all on channel 1. The table is in MILESTONES.md (B2) and in `libkore2/include/kore2_midi.h`. Port 2 is the 5-pin jacks, as in B1. It only reads the panel: nothing is written to the LEDs, the display or any PSoC, so the panel stays dark.
+B2 makes port 1, "Controls", the panel: the buttons, the knobs, their touch sensors, the wheel and the rear jacks are controllers, all on channel 1 (until 2026-11-16 the buttons were notes). The table is in MILESTONES.md (B2) and in `libkore2/include/kore2_midi.h`. Port 2 is the 5-pin jacks, as in B1. It only reads the panel: nothing is written to the LEDs, the display or any PSoC, so the panel stays dark.
 
 On the bench: plug the cable from MIDI OUT to MIDI IN, pick `b2.ihx`, LOAD twice, and keep your hands off the controller while the header says so (about 15 s in all). When the header asks, press a button, touch a knob, turn it, and turn the wheel; then try every control and watch that each lights its own widget in the picture, as under the stock firmware. Then replug, press a button, SAVE LOG.
 
-By hand, after `sudo tools/kore2_load load midi/build/b2.ihx --yes-load-ram`: `aseqdump -p "KORE 2 MIDI"` (or `amidi -p $CTL -d`) prints a line for every control moved, for example `Note on 0, note 36, velocity 127` for S1 and `Control change 0, controller 16, value 65` for one step of knob 1 clockwise.
+By hand, after `sudo tools/kore2_load load midi/build/b2.ihx --yes-load-ram`: `aseqdump -p "KORE 2 MIDI"` (or `amidi -p $CTL -d`) prints a line for every control moved, for example `Control change 0, controller 102, value 127` for S1 pressed and `Control change 0, controller 16, value 65` for one step of knob 1 clockwise.
 
 ## Running B0 on the unit
 
