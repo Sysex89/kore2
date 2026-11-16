@@ -15,6 +15,8 @@
  * For SM (fw/safemode) it also loads a second image into RAM: NI's own
  * firmware, read from the backup file of U101, through the FX2 core's own
  * device. That is what the chip does with U101 at every power-up.
+ * The rescue (no image of ours, JP2's cap off) loads the same through the
+ * bare chip, Cypress's 04b4:8613, which is the KORE 2 when U101 is hidden.
  */
 #ifndef FW_H
 #define FW_H
@@ -41,6 +43,9 @@ typedef enum {
     FW_TEST_B1,   /* midi/b1: as B0, with port 2 through the 5-pin jacks and a cable from MIDI OUT to MIDI IN (B1) */
     FW_TEST_B2,   /* midi/b2: as B1 for port 2; port 1 silent at rest, the panel's reads in the peek, then the controls
                      through the live view, which reads fw-B's MIDI (B2) */
+    FW_TEST_RESCUE, /* no image of ours: the KORE 2 plugged in with JP2's cap off is the bare FX2 (04b4:8613); NI's
+                       firmware from the backup of U101 is loaded into RAM through it, the panel must answer, then the
+                       cap goes back on (FIRMWARE_NOTES 10.26, OPEN_QUESTIONS A7) */
 } fw_test;
 
 typedef struct {
@@ -58,6 +63,9 @@ int fw_scan(const char *dir, fw_entry *out, int max);
  * name; dir2 may be NULL or missing. */
 int fw_scan2(const char *dir, const char *dir2, fw_entry *out, int max);
 const char *fw_test_name(fw_test t);
+/* The dropdown's rescue entry (FW_TEST_RESCUE), which loads no file of the
+ * list: the panel puts it after the images. */
+void fw_rescue_entry(fw_entry *e);
 
 typedef enum { CK_WAIT, CK_RUN, CK_PASS, CK_FAIL, CK_SKIP } ck_state;
 

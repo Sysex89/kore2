@@ -73,6 +73,14 @@ void fdev_u101(uint8_t out[0x2000]);
 /* Before fdev_start: the core's own device (what the bus shows while RENUM is
  * 0) has Cypress's IDs 04b4:8613 instead of the EEPROM header's. */
 void fdev_core_cypress_ids(void);
+/* JP2's cap: on (1, as built) or off (0). It counts at the next power-up
+ * (fdev_start, or the plug-in after fdev_replug), as on the board: with it
+ * off the core does not see U101 and presents Cypress's bare 04b4:8613, its
+ * 8051 held in reset over RAM with no firmware in it (notes 10.26). */
+void fdev_jumper(int on);
+/* Before fdev_start: the cap also carries the I2C bus's pull-up, so with it
+ * off the PSoCs do not answer either (the other reading of notes 10.26). */
+void fdev_bus_needs_cap(void);
 
 /* ---- the person's side (bench.c) ---- */
 

@@ -118,6 +118,21 @@ bench-sm-nobackup: build/bench_sm
 	@./build/bench_sm --no-backup --log build/bench-sm-nobackup.log > build/bench-sm-nobackup.out 2>&1; rc=$$?; \
 		sed -n '/^checks:/,$$p' build/bench-sm-nobackup.out; exit $$rc
 
+# The rescue through the bare chip (notes 10.26), with the SM build's fake:
+# plugged in with JP2's cap off it is Cypress's 04b4:8613, the bench's rescue
+# entry loads v8 from the backup through it, and the person puts the cap back
+# at the replug. -buscap: the cap carries the I2C pull-up too, so the panel
+# check must FAIL; -nobackup: everything after the bare chip is skipped.
+bench-rescue: build/bench_sm
+	@./build/bench_sm --rescue --log build/bench-rescue.log > build/bench-rescue.out 2>&1; rc=$$?; \
+		sed -n '/^checks:/,$$p' build/bench-rescue.out; exit $$rc
+bench-rescue-buscap: build/bench_sm
+	@./build/bench_sm --rescue --bus-needs-cap --log build/bench-rescue-buscap.log > build/bench-rescue-buscap.out 2>&1; \
+		rc=$$?; sed -n '/^checks:/,$$p' build/bench-rescue-buscap.out; exit $$rc
+bench-rescue-nobackup: build/bench_sm
+	@./build/bench_sm --rescue --no-backup --log build/bench-rescue-nobackup.log > build/bench-rescue-nobackup.out 2>&1; \
+		rc=$$?; sed -n '/^checks:/,$$p' build/bench-rescue-nobackup.out; exit $$rc
+
 # fw-B (midi/): no stock-clone pairing either. The clone is midi/common under
 # gcc at milestone B<N> (B1 and B2 with their own main-loop pass), a USB-MIDI
 # device on 1209:0001 that the fake's class driver binds to; stock is the same
@@ -190,13 +205,14 @@ fw-images: FORCE
 bench: fw-images midi-images
 	$(MAKE) $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable bench-ee \
 		$(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b2-nocable bench-b2-fidget bench-b0-nodriver bench-sm bench-sm-cypress \
-		bench-sm-nobackup
+		bench-sm-nobackup bench-rescue bench-rescue-buscap bench-rescue-nobackup
 
 clean:
 	rm -f kore2view build/bench_m? build/bench_b? build/bench_ee build/bench_sm build/bench-m* build/bench-b* \
 		build/bench-ee* build/bench-sm*.log build/bench-sm*.out build/bench-sm*.backups/* \
+		build/bench-rescue*.log build/bench-rescue*.out build/bench-rescue*.backups/* \
 		build/fake/*.o build/fake/stock/* build/fake/clone*/*
 
 .PHONY: all clean FORCE bench fw-images midi-images $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable \
 	bench-ee $(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b2-nocable bench-b2-fidget bench-b0-nodriver bench-sm bench-sm-cypress \
-	bench-sm-nobackup
+	bench-sm-nobackup bench-rescue bench-rescue-buscap bench-rescue-nobackup

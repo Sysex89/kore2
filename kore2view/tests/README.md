@@ -1,6 +1,6 @@
 # kore2view's firmware bench against a fake KORE 2
 
-`make -C kore2view -j8 bench` runs the bench's checks (`src/fw.c`) for `fw/build/m2.ihx` to `m6.ihx`, for `eedump.ihx` and `safemode.ihx`, and for fw-B's `midi/build/b0.ihx`, `b1.ihx` and `b2.ihx`, with no device: eighteen runs. The runs take about a minute in all, side by side, in real time. Each run prints its checklist and must end as expected. Every check must PASS, except in the negative scenarios:
+`make -C kore2view -j8 bench` runs the bench's checks (`src/fw.c`) for `fw/build/m2.ihx` to `m6.ihx`, for `eedump.ihx` and `safemode.ihx`, for fw-B's `midi/build/b0.ihx`, `b1.ihx` and `b2.ihx`, and the rescue entry, with no device: twenty-one runs. The runs take about a minute in all, side by side, in real time. Each run prints its checklist and must end as expected. Every check must PASS, except in the negative scenarios:
 - `bench-m5-stop`: the person answers STOP, so the three questions must FAIL.
 - `bench-m6-nocable`: no MIDI cable, so M6's loop must be skipped.
 - `bench-b1-nocable`: no MIDI cable, so B1's two loop checks must be skipped.
@@ -8,6 +8,8 @@
 - `bench-b2-fidget`: the person presses a button while B2's check asks for hands off, so "Controls port: at rest" must FAIL, and the peek must still find the firmware's event count equal to what the bench read.
 - `bench-b0-nodriver`: an OS with no MIDI class driver, so "OS MIDI driver bound" must FAIL and the rest still pass.
 - `bench-sm-nobackup`: no backup of U101 to load from, so SM's three rescue checks must be skipped.
+- `bench-rescue-buscap`: JP2's cap carries the I2C bus's pull-up, so with it off the PSoCs do not answer and "Panel answers: PLAY" must FAIL.
+- `bench-rescue-nobackup`: no backup, so everything after "Bare chip" must be skipped.
 
 `bench-ee` runs the EE image (the U101 dump) against the fake's EEPROM: a 24C64 at `0x51` holding a made-up `C2` image with a serial that is no unit's. `fake_dev.c` runs `eedump_run()` as the image's boot and recognises the image by its id string, since it has no USB descriptor; the dump file it saves lands in `build/`.
 
@@ -17,6 +19,8 @@
 - **The OS's MIDI class driver.** It binds 300 ms after each enumeration, holds both interfaces as `snd-usb-audio` does, and reads every IN packet while it holds the MIDIStreaming one. The run fails if the driver read any packet, which is what would happen to a bench that talked without detaching it. Detach and attach follow Linux as far as it is known here: detaching interface 0 leaves interface 1 claimed, an attach probes from interface 0, and nothing binds interface 1 alone.
 
 `bench-sm` runs the safe-mode test (`fw/safemode`). The fake's core then answers for itself while RENUM is clear: a vendor-class device with no strings, whose IDs are U101's header's (`0000:0000`, as on the unit) or, in `bench-sm-cypress`, Cypress's `04b4:8613`, since nobody has seen which the unit shows and the bench must not care. A release of the 8051 keeps RENUM, as the chip does. The bench program writes the fake's U101 to a directory of the run's own as the newest of two `u101-*.bin` files (the older one is no boot image), and the worker must pick it, load it through the core's device, and see it run as stock: the fake's U101 image now carries v8's device descriptor, so that loaded into RAM it is the stock firmware to the fake.
+
+`bench-rescue` runs the dropdown's rescue entry with the SM build (`bench_sm --rescue`). The fake is plugged in with JP2's cap off (`fdev_jumper`): the core does not see U101 and presents the bare device, Cypress's `04b4:8613`, at once, its 8051 held in reset over RAM filled with junk. A release of that junk makes the fake complain ("RAM holds no KORE 2 device descriptor"), and a rescue run counts any complaint as a failure. So the run fails if libkore2 ever releases a bare chip before a verified load: with that rule switched off, the bench's first read of the chip's RAM releases it, and `bench-rescue` fails. The person presses PLAY alone when asked, and at the replug puts the cap back on first. With `--bus-needs-cap` every I2C transfer fails while the cap is off. Stock then still sends its reports with stale bytes, as v8 does, which is why the panel check asks for PLAY alone and not for any input: a first version that took any input passed this run, which it must not.
 
 This model caught a bug in the bench's first version before the tester saw it: it read the device only between sends, the device's receive ring filled during the long SysEx, and 325 bytes were lost. The bench now reads on a thread of its own.
 

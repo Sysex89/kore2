@@ -61,7 +61,8 @@ static void rescan(fwpanel *p)
 {
     char keep[64];
     SDL_strlcpy(keep, p->n ? p->list[p->sel].name : "", sizeof keep);
-    p->n = fw_scan2(p->dir, p->dir2, p->list, FW_MAX);
+    p->n = fw_scan2(p->dir, p->dir2, p->list, FW_MAX - 1);
+    fw_rescue_entry(&p->list[p->n++]); /* always there: it needs no image of ours */
     p->sel = 0;
     for (int i = 0; i < p->n; i++)
         if (!strcmp(p->list[i].name, keep))
@@ -225,7 +226,10 @@ void fwpanel_draw(SDL_Renderer *r, const fwpanel *p, const fw_status *s)
     /* what the selected image is */
     if (p->n) {
         const fw_entry *e = &p->list[p->sel];
-        if (e->ok) {
+        if (e->test == FW_TEST_RESCUE) {
+            textf(r, PX + 8, PY + 66, C_DIM, "v8 from u101-*.bin via 04b4:8613");
+            textf(r, PX + 8, PY + 76, C_DIM, "check: %s", fw_test_name(e->test));
+        } else if (e->ok) {
             textf(r, PX + 8, PY + 66, C_DIM, "%u B, 0x%04x..0x%04x", e->bytes, e->lo, e->hi - 1);
             textf(r, PX + 8, PY + 76, C_DIM, "check: %s", fw_test_name(e->test));
         } else {
@@ -356,7 +360,9 @@ void fwpanel_draw(SDL_Renderer *r, const fwpanel *p, const fw_status *s)
             draw_fill(r, ib.x - 1, ib.y - 1, ib.w + 2, ib.h + 2, C_EDGE);
             draw_fill(r, ib.x, ib.y, ib.w, ib.h, hot ? (rgb){60, 66, 80} : (rgb){28, 30, 38});
             const fw_entry *e = &p->list[i];
-            if (e->ok)
+            if (e->test == FW_TEST_RESCUE)
+                snprintf(b, sizeof b, "%-22.22s", e->name);
+            else if (e->ok)
                 snprintf(b, sizeof b, "%-22.22s %6u B", e->name, e->bytes);
             else
                 snprintf(b, sizeof b, "%-22.22s    bad", e->name);

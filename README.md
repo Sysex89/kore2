@@ -78,6 +78,20 @@ M0 is a tiny program that does nothing but count. It proves that our own code ca
 
 If anything shows **FAIL**, or the header turns red: click **SAVE LOG** first, then unplug the controller, wait 5 seconds, plug it back in, and send the same things. Nothing in this test can change the controller permanently.
 
+### Test: the rescue with JP2's cap off
+
+The cap-off check showed that with JP2's cap off the controller starts as the bare USB chip. This test is the rescue that makes possible: the app loads NI's own firmware into the bare chip from the backup file you made with EE (`u101-...bin`, in the `kore2view/` folder; if it is gone, run `eedump.ihx` once more first, with the cap on). It writes nothing permanent: with the cap back on, the controller starts from its boot chip as always.
+
+1. Pull, then `make -C kore2view`.
+2. Unplug the controller, open it, and pull JP2's cap off as last time. Check that no probe, screw or tool touches the board. Plug it in. `lsusb` should show `04b4:8613` (Cypress), not the KORE 2.
+3. Run `sudo kore2view/kore2view --detach` (sudo: your udev rule covers the KORE 2's IDs, not the bare chip's). In the dropdown pick **RESCUE (JP2 cap off)**, the last entry, and click LOAD twice.
+4. Hands off for about 5 seconds while the first five lines run. Watch the panel: say whether the lights do their start-up sweep.
+5. When the top line asks, **press PLAY once, alone, and let go**. "Panel answers: PLAY" should turn to **PASS**. If the panel stays dark and PLAY does nothing, just wait: after 60 seconds that line turns to **FAIL**. That is a result, not a fault: it tells us how the jumper is wired.
+6. The app then asks you to unplug, **push JP2's cap back on**, plug in, and press a button. The last line should read **PASS**.
+7. Click **SAVE LOG** and send the file, a screenshot, and what the panel did in step 4. If you can, also the seven readings from the cap-off sheet (`docs/multimeter-u101.md`, Part 1; pin A is now the upper one).
+
+If anything goes wrong at any point: unplug, put the cap back on, plug in. That returns the controller to normal.
+
 ### Test firmware SM (the safe-mode test)
 
 SM tests an idea for later: a "safe mode" that would let a controller be rescued if a firmware update ever went wrong. It writes nothing permanent. It makes the USB chip show itself to the computer in its bare, built-in form, and then the app loads NI's own firmware into it from the backup file you made with EE (`u101-...bin`, in the `kore2view/` folder). If that file is gone, run `eedump.ihx` once more first.

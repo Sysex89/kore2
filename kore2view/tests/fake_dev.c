@@ -284,6 +284,11 @@ static int midi_cable;
 static int held;                 /* CPUCS bit 0, written through 0xA0 */
 static int need_boot;            /* the 8051 was released or powered: run the firmware's start */
 static const fw_ops *fw;         /* what runs; NULL: RAM holds no image this model knows */
+/* JP2 (notes 10.26): with its cap off the core does not see U101 at power-up
+ * and presents its bare device, Cypress's 04b4:8613, its 8051 held in reset
+ * over RAM that holds no firmware. bus_needs_cap: the cap carries the I2C
+ * bus's pull-up, so with it off the PSoCs do not answer either. */
+static int cap_off, bus_needs_cap;
 static int on_bus;               /* pull-up on, enumerable */
 static int left_bus;             /* the device was off the bus since the last boot began */
 static unsigned gen;             /* +1 each time the device comes on the bus */
@@ -430,6 +435,8 @@ __xdata uint8_t i2c_stop_timeouts; /* midi/common/i2c.c's, which this model stan
 
 uint8_t i2c_read(uint8_t addr8, volatile __xdata uint8_t *buf, uint8_t len)
 {
+    if (cap_off && bus_needs_cap)
+        return I2C_NACK;
     if (addr8 == (U101_ADDR7 << 1 | 1)) { /* a current-address read */
         for (uint8_t i = 0; i < len; i++) {
             buf[i] = u101[u101_ptr];
@@ -462,6 +469,8 @@ uint8_t host_i2cs_get(void) { return 0; }
 
 uint8_t i2c_write(uint8_t addr8, volatile __xdata uint8_t *buf, uint8_t len)
 {
+    if (cap_off && bus_needs_cap)
+        return I2C_NACK;
     /* buf[0] is the PSoC's register byte; the LEDs follow it */
     if ((addr8 == I2C_LED_LO_WR || addr8 == I2C_LED_HI_WR) && len == 17)
         for (int i = 0; i < 16; i++)
@@ -641,7 +650,7 @@ static int core_request(uint8_t type, uint8_t req, uint16_t value, uint8_t *data
     static const uint8_t qual[10] = {10, 6, 0x00, 0x02, 0xFF, 0xFF, 0xFF, 64, 1, 0};
     uint8_t out[18];
     int n = -1;
-    if (!core_cypress && u101[0] == 0xC2)
+    if (!core_cypress && !cap_off && u101[0] == 0xC2)
         memcpy(d + 8, u101 + 1, 6);
     if (type == 0x80 && req == 6) {
         if (value >> 8 == 1)
@@ -737,14 +746,28 @@ static void power_on(void)
 {
     static const uint8_t v8_device[18] = {0x12, 0x01, 0x00, 0x02, 0xff, 0xff, 0xff, 0x40, 0xcc,
                                           0x17, 0x12, 0x47, 0x08, 0x00, 0x01, 0x02, 0x05, 0x01};
-    memset(fx2_xdata, 0, 0x4000);
-    memcpy(fx2_xdata + 0x166, v8_device, sizeof v8_device); /* where v8 keeps it (FIRMWARE_NOTES 4.1) */
-    USBCS = USBCS_RENUM; /* a C2 boot hands EP0 to the firmware it loaded */
     plugged = 1;
     replug_at = 0;
-    held = 0;
-    fw = &stock_fw;
-    need_boot = 1;
+    if (cap_off) {
+        /* no boot EEPROM seen: the bare device at once, the 8051 held over
+         * power-up junk, which a release would run (image_in_ram complains) */
+        for (int a = 0; a < 0x4000; a++)
+            fx2_xdata[a] = (uint8_t)(a * 37 + (a >> 7));
+        USBCS = 0;
+        held = 1;
+        fw = NULL;
+        need_boot = 0;
+        on_bus = 1;
+        gen++;
+        pthread_cond_broadcast(&cv);
+    } else {
+        memset(fx2_xdata, 0, 0x4000);
+        memcpy(fx2_xdata + 0x166, v8_device, sizeof v8_device); /* where v8 keeps it (FIRMWARE_NOTES 4.1) */
+        USBCS = USBCS_RENUM; /* a C2 boot hands EP0 to the firmware it loaded */
+        held = 0;
+        fw = &stock_fw;
+        need_boot = 1;
+    }
     memset(lcd_ram, 0, sizeof lcd_ram);
     lcd_on = 0;
     memset(leds, 0, sizeof leds);
@@ -1232,6 +1255,15 @@ void fdev_u101(uint8_t out[0x2000])
 }
 
 void fdev_core_cypress_ids(void) { core_cypress = 1; }
+
+void fdev_jumper(int on)
+{
+    pthread_mutex_lock(&mu);
+    cap_off = !on;
+    pthread_mutex_unlock(&mu);
+}
+
+void fdev_bus_needs_cap(void) { bus_needs_cap = 1; }
 
 /* ---- the person's side ---- */
 

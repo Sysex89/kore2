@@ -108,6 +108,22 @@ k2_fx2 *k2_fx2_open(k2_fx2_info *info, const char **err);
  * is what says it is the same hardware. It answers 0xA0 as every state of the
  * chip does. NULL with a reason in *err, also when where has no port path. */
 k2_fx2 *k2_fx2_open_port(const k2_fx2_info *where, k2_fx2_info *info, const char **err);
+/* Opens the FX2's bare device, Cypress's 04b4:8613 of the vendor class (ff),
+ * which is what the KORE 2 shows when it is plugged in with JP2's cap off:
+ * the chip then does not see the boot EEPROM U101 and presents its own
+ * device (FIRMWARE_NOTES 10.26). Those IDs are any blank FX2's, not only the
+ * KORE 2's, so it refuses when more than one such device is on the bus, and
+ * the caller should say which hardware it expects. It answers 0xA0 as every
+ * state of the chip does. On Linux the usbtest driver binds to it; nothing
+ * here needs an interface, so that is no obstacle. With no boot EEPROM the
+ * chip keeps its 8051 in reset over RAM that holds no firmware, so on a
+ * handle from here every release is skipped (the 8051 stays in reset)
+ * except the one at the end of a verified k2_fx2_load: a peek or a failed
+ * ramtest leaves it held where the rules below say "released". 0.10.0.
+ * NULL with a reason in *err. */
+#define K2_FX2_BARE_VID 0x04b4
+#define K2_FX2_BARE_PID 0x8613
+k2_fx2 *k2_fx2_open_bare(k2_fx2_info *info, const char **err);
 void k2_fx2_close(k2_fx2 *f);
 
 typedef enum {

@@ -15,6 +15,10 @@
  *     --cypress-ids SM only: the chip's own device shows 04b4:8613, not the EEPROM header's IDs
  *     --no-backup   SM only: no backup file to load from (the rescue checks are skipped)
  *     --fidget    B2 only: the person presses a button while asked to keep off (that check must fail)
+ *     --rescue      SM build only: no image; the KORE 2 starts with JP2's cap off as the bare chip, and the
+ *                   bench's rescue entry loads v8 from the backup through it; the person puts the cap back at
+ *                   the replug (notes 10.26)
+ *     --bus-needs-cap  with --rescue: the cap carries the I2C pull-up, so the panel check must fail
  *
  * Exit 0 if every check ends as expected: PASS, except the loop without the
  * cable (SKIP) and the questions with --stop (FAIL).
@@ -202,9 +206,10 @@ static void person_step(person *p, const fw_status *st, source *src)
         if (source_bcd(src) != 0x0008)
             p->since = now;
         else if (age >= 400 + 2000 * (Uint64)p->step) {
+            int play = strstr(p->prompt, "PLAY") != NULL; /* the rescue asks for PLAY alone */
             if (!p->step)
-                say(p, "the backup's firmware runs: a button");
-            press(0, IO_ANY);
+                say(p, play ? "the backup's firmware runs: PLAY" : "the backup's firmware runs: a button");
+            press(0, play ? IO_PLAY : IO_ANY);
             p->step++;
         }
     } else if (!strncmp(p->prompt, "On the KORE 2: press a button", 29)) {
@@ -225,13 +230,17 @@ static void person_step(person *p, const fw_status *st, source *src)
         }
     }
     /* the replug: once nothing but it is left to do */
-    int r = named(st, "Replug: stock is back");
+    int r = named(st, "Replug: stock is back"), capon = 0;
+    if (r < 0 && (r = named(st, "Cap on, replug: stock")) >= 0)
+        capon = 1;
     if (r >= 0 && st->check[r].st == CK_RUN && !st->busy && !st->prompt[0] && !queued) {
         int open = 0;
         for (int i = 0; i < st->n_check; i++)
             open += i != r && (st->check[i].st == CK_WAIT || st->check[i].st == CK_RUN);
         if (!open && !p->replugged) {
-            say(p, "replug the KORE 2");
+            say(p, capon ? "unplug the KORE 2, put JP2's cap back on, plug it in" : "replug the KORE 2");
+            if (capon)
+                fdev_jumper(1); /* counts at the plug-in */
             later(200, 4, 0, 0);
             p->replugged = 1;
         } else if (p->replugged && source_bcd(src) == 0x0008 && now >= p->stock_press_at) {
@@ -243,8 +252,13 @@ static void person_step(person *p, const fw_status *st, source *src)
 
 /* ---- main ---- */
 
-static int expected(const char *name, int cable, int stop, int no_driver, int no_backup, int fidget)
+static int expected(const char *name, int cable, int stop, int no_driver, int no_backup, int fidget, int rescue,
+                    int bus_needs_cap)
 {
+    if (rescue && no_backup)
+        return !strncmp(name, "Bare chip", 9) ? CK_PASS : CK_SKIP;
+    if (rescue && bus_needs_cap && !strncmp(name, "Panel answers", 13))
+        return CK_FAIL;
     if (fidget && !strcmp(name, "Controls port: at rest"))
         return CK_FAIL;
     if (no_backup && (!strncmp(name, "Backup file", 11) || !strcmp(name, "Load v8 from the backup") ||
@@ -267,7 +281,7 @@ int main(int argc, char **argv)
 #else
     const char *dir = "../fw/build", *log = NULL;
 #endif
-    int cable = 1, no_driver = 0, no_backup = 0, cypress = 0;
+    int cable = 1, no_driver = 0, no_backup = 0, cypress = 0, rescue = 0, bus_needs_cap = 0;
     person p = {0};
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--no-cable"))
@@ -282,13 +296,17 @@ int main(int argc, char **argv)
             p.fidget = 1;
         else if (!strcmp(argv[i], "--cypress-ids"))
             cypress = 1;
+        else if (!strcmp(argv[i], "--rescue"))
+            rescue = 1;
+        else if (!strcmp(argv[i], "--bus-needs-cap"))
+            bus_needs_cap = 1;
         else if (!strcmp(argv[i], "--fw-dir") && i + 1 < argc)
             dir = argv[++i];
         else if (!strcmp(argv[i], "--log") && i + 1 < argc)
             log = argv[++i];
         else {
-            fprintf(stderr, "usage: %s [--no-cable] [--stop] [--no-driver] [--cypress-ids] [--no-backup] [--fw-dir DIR] "
-                            "[--log FILE]\n",
+            fprintf(stderr, "usage: %s [--no-cable] [--stop] [--no-driver] [--cypress-ids] [--no-backup] [--rescue] "
+                            "[--bus-needs-cap] [--fw-dir DIR] [--log FILE]\n",
                     argv[0]);
             return 2;
         }
@@ -309,6 +327,18 @@ int main(int argc, char **argv)
     for (int i = 0; i < n; i++)
         if (!strcmp(list[i].name, image))
             e = i;
+#ifdef SAFEMODE
+    if (rescue) { /* the dropdown's rescue entry, which loads no image */
+        fw_rescue_entry(&list[0]);
+        e = 0;
+        snprintf(image, sizeof image, "rescue");
+    }
+#else
+    if (rescue) {
+        fprintf(stderr, "--rescue needs the SM build (bench_sm)\n");
+        return 2;
+    }
+#endif
     if (e < 0 || !list[e].ok) {
         fprintf(stderr, "no usable %s in %s (make -C fw, or make -C midi, first)\n", image, dir);
         return 2;
@@ -320,6 +350,11 @@ int main(int argc, char **argv)
         fdev_no_class_driver();
     if (cypress)
         fdev_core_cypress_ids();
+    if (rescue) {
+        fdev_jumper(0); /* plugged in with JP2's cap off */
+        if (bus_needs_cap)
+            fdev_bus_needs_cap();
+    }
     fdev_start(cable);
     layout_init();
     static ui_state ui;
@@ -354,9 +389,9 @@ int main(int argc, char **argv)
         fw_set_backup(fw, dir);
     }
 #endif
-    for (int i = 0; i < 100 && source_bcd(src) != 0x0008; i++) /* stock's start takes 1.5 s off the bus */
+    for (int i = 0; i < 100 && !rescue && source_bcd(src) != 0x0008; i++) /* stock's start takes 1.5 s off the bus */
         SDL_Delay(50);
-    if (source_bcd(src) != 0x0008) {
+    if (!rescue && source_bcd(src) != 0x0008) {
         fprintf(stderr, "the live view never saw stock: %s\n", fdev_trouble());
         return 1;
     }
@@ -397,15 +432,18 @@ int main(int argc, char **argv)
     printf("\nchecks: %s\n", st.title);
     static const char *const tag[] = {"[    ]", "[ .. ]", "[PASS]", "[FAIL]", "[skip]"};
     for (int i = 0; i < st.n_check; i++) {
-        int want = expected(st.check[i].name, cable, p.stop, no_driver, no_backup, p.fidget), ok = (int)st.check[i].st == want;
+        int want = expected(st.check[i].name, cable, p.stop, no_driver, no_backup, p.fidget, rescue, bus_needs_cap),
+            ok = (int)st.check[i].st == want;
         bad += !ok;
         printf("  %s %-26s %-48s%s\n", tag[st.check[i].st], st.check[i].name, st.check[i].note,
                ok ? "" : want == CK_PASS ? "  <- expected PASS" : want == CK_SKIP ? "  <- expected skip" : "  <- expected FAIL");
     }
     if (!done)
         printf("  (stopped after %d s with checks still open)\n", RUN_MS / 1000);
-    if (fdev_trouble()[0])
+    if (fdev_trouble()[0]) {
         printf("fake device: %s\n", fdev_trouble());
+        bad += rescue; /* the rescue must never start the bare chip's 8051 on RAM with no firmware in it */
+    }
     if (fdev_kdriver_took()) { /* the bench talked while the OS's driver still held the MIDI interface */
         printf("fake device: the class driver read %u of the device's packets, which the bench then missed\n",
                fdev_kdriver_took());

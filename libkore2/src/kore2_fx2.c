@@ -17,6 +17,10 @@
 struct k2_fx2 {
     libusb_context *ctx;
     libusb_device_handle *h;
+    /* Opened as the bare chip (k2_fx2_open_bare): its 8051 has sat in reset
+     * since power-up over RAM that holds no firmware, so it is released only
+     * after a verified load (release() skips every other release). */
+    int bare;
 };
 
 static void say(const k2_fx2_cb *cb, const char *fmt, ...)
@@ -136,6 +140,53 @@ out:
     return f;
 }
 
+k2_fx2 *k2_fx2_open_bare(k2_fx2_info *info, const char **err)
+{
+    const char *e = NULL;
+    libusb_device **list = NULL;
+    k2_fx2 *f = calloc(1, sizeof *f);
+    if (!f || libusb_init(&f->ctx) < 0) {
+        if (err) *err = f ? "libusb_init failed" : "out of memory";
+        free(f);
+        return NULL;
+    }
+    ssize_t n = libusb_get_device_list(f->ctx, &list);
+    libusb_device *found = NULL;
+    struct libusb_device_descriptor fd;
+    int count = 0;
+    for (ssize_t i = 0; i < n; i++) {
+        struct libusb_device_descriptor d;
+        if (libusb_get_device_descriptor(list[i], &d) < 0 || d.idVendor != K2_FX2_BARE_VID ||
+            d.idProduct != K2_FX2_BARE_PID || d.bDeviceClass != 0xFF)
+            continue;
+        count++;
+        found = list[i];
+        fd = d;
+    }
+    if (!count)
+        e = "no bare FX2 (04b4:8613) on the bus: with JP2's cap off the KORE 2 shows that; with the cap on it boots "
+            "its own firmware (17cc:4712)";
+    else if (count > 1)
+        e = "more than one bare FX2 (04b4:8613) on the bus: unplug every one but the KORE 2";
+    else if (libusb_open(found, &f->h) < 0) {
+        f->h = NULL;
+        e = "cannot open the bare FX2 (04b4:8613) (no permission: try sudo or the udev rule)";
+    } else {
+        f->bare = 1;
+        if (info)
+            fill_info(info, found, &fd);
+    }
+    if (list)
+        libusb_free_device_list(list, 1);
+    if (!f->h) {
+        libusb_exit(f->ctx);
+        free(f);
+        f = NULL;
+    }
+    if (err) *err = e;
+    return f;
+}
+
 void k2_fx2_close(k2_fx2 *f)
 {
     if (!f)
@@ -227,6 +278,10 @@ static int hold(k2_fx2 *f, const k2_fx2_cb *cb)
 
 static void release(k2_fx2 *f, const k2_fx2_cb *cb)
 {
+    if (f->bare) {
+        say(cb, "not released: the bare chip's RAM holds no firmware, so its 8051 stays in reset as it powered up");
+        return;
+    }
     if (cpucs_set(f, 0))
         say(cb, "!! release failed: unplug the device to restore it");
     else
@@ -360,6 +415,7 @@ k2_fx2_result k2_fx2_load(k2_fx2 *f, const k2_image *im, int ramtest_first, cons
         }
     }
     say(cb, "RAM cleared, image written, all %u bytes read back identical", K2_RAM_SIZE);
+    f->bare = 0; /* RAM now holds the image: this is the release a bare chip waits for */
     release(f, cb);
     return K2_FX2_OK;
 }

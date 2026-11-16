@@ -7,7 +7,7 @@
  *   --fw-dir DIR                            where the LOAD dropdown looks for *.ihx
  *                                           (default: fw/build and midi/build next to
  *                                           this checkout: fw-A's images, then fw-B's)
- *   --backup FILE|DIR                       the backup of U101 the safe-mode test loads from,
+ *   --backup FILE|DIR                       the backup of U101 the safe-mode test and the rescue load from,
  *                                           or a directory to take the newest u101-*.bin from
  *                                           (default: the newest next to the app)
  *   --screenshot OUT.bmp [--after SECONDS]  save one frame and exit (for testing)
@@ -36,7 +36,7 @@ static void usage(const char *a0)
             "  --detach  detach snd-usb-caiaq while the device is open (live mode)\n"
             "  --ids     start with raw bit/knob/analog ids shown under each widget\n"
             "  --fw-dir DIR  firmware images for the LOAD dropdown (default fw/build and midi/build)\n"
-            "  --backup FILE the U101 backup safemode.ihx loads NI's firmware from (default: newest u101-*.bin here)\n",
+            "  --backup FILE the U101 backup SM and RESCUE load NI's firmware from (default: newest u101-*.bin here)\n",
             a0, a0);
 }
 

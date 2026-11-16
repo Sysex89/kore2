@@ -133,7 +133,16 @@ const char *fw_test_name(fw_test t)
            : t == FW_TEST_B0 ? "B0 USB-MIDI echo check"
            : t == FW_TEST_B1 ? "B1 MIDI DIN check"
            : t == FW_TEST_B2 ? "B2 controls check"
+           : t == FW_TEST_RESCUE ? "rescue through the bare chip"
                              : "load + verify only";
+}
+
+void fw_rescue_entry(fw_entry *e)
+{
+    memset(e, 0, sizeof *e);
+    SDL_strlcpy(e->name, "RESCUE (JP2 cap off)", sizeof e->name);
+    e->ok = 1;
+    e->test = FW_TEST_RESCUE;
 }
 
 /* ---- worker ---- */
@@ -156,8 +165,11 @@ struct fw_worker {
     /* replug watch (UI thread via fw_observe_source, worker arms it), guarded by lock.
      * watch_rescue: the same watch, armed by SM for stock's firmware started
      * from RAM out of the backup, with no replug: it passes its check and
-     * leaves the device state as it is. */
-    int watch, saw_lost, replug_check, watch_rescue;
+     * leaves the device state as it is. rescue_play: the rescue through the
+     * bare chip wants more than input: PLAY down alone, then up (play_down
+     * marks the half seen), since stock sends a report whatever its I2C read
+     * returned, so a cut-off panel still gives input of stale bytes. */
+    int watch, saw_lost, replug_check, watch_rescue, rescue_play, play_down;
     char backup[600]; /* the backup of U101 to load from (--backup), "" = the newest next to the app; guarded by lock */
     long base_events;
     /* M3's controls watch: input of each kind from the clone, guarded by lock */
@@ -386,6 +398,7 @@ static void arm_replug(fw_worker *w, int idx)
     SDL_LockMutex(w->lock);
     w->watch = 1;
     w->watch_rescue = 0;
+    w->rescue_play = 0;
     w->saw_lost = 0;
     w->replug_check = idx;
     SDL_UnlockMutex(w->lock);
@@ -2936,6 +2949,208 @@ static void sm_checks(fw_worker *w, const k2_fx2_info *before, const k2_fx2_cb *
     }
 }
 
+/* ---- the rescue through the bare chip (JP2's cap off, notes 10.26) ---- */
+
+enum { CR_BARE, CR_BACKUP, CR_RAMTEST, CR_LOAD, CR_ONBUS, CR_PANEL, CR_REPLUG };
+#define RESCUE_ASK_MS 60000 /* a working panel answers a press at once; a dead one never does */
+
+/* "1.2" for a port path, "?" if the OS gave none. */
+static void port_text(const k2_fx2_info *in, char *out, size_t cap)
+{
+    size_t k = 0;
+    out[0] = 0;
+    for (int i = 0; i < in->port_n && k + 5 < cap; i++)
+        k += (size_t)snprintf(out + k, cap - k, "%s%u", i ? "." : "", in->port[i]);
+    if (!in->port_n)
+        SDL_strlcpy(out, "?", cap);
+}
+
+/* With the cap off the chip does not see U101 and is Cypress's bare device;
+ * NI's firmware from the backup goes into RAM through it, as the chip's own
+ * loader would put it there from U101. The panel's answer says whether the
+ * cap only hides U101 (the panel works) or takes the I2C bus's pull-up with
+ * it (the PSoCs are cut off too, and nothing on the panel answers). Nothing
+ * here writes anything but RAM and CPUCS. */
+static void rescue_checks(fw_worker *w)
+{
+    static k2_image v8; /* one job at a time */
+    k2_fx2_info bare, stock;
+    const char *err = NULL;
+    unsigned ms = 0;
+    uint8_t buf[255];
+    char where[40];
+
+    wlog(w, "---- rescue through the bare chip (JP2's cap off)");
+    set_check(w, CR_BARE, CK_RUN, NULL);
+    k2_fx2 *f = k2_fx2_open_bare(&bare, &err);
+    if (!f) {
+        wlog(w, "rescue: %s", err);
+        k2_fx2_info k;
+        k2_fx2 *g = k2_fx2_open(&k, NULL);
+        if (g) {
+            wlog(w, "rescue: the KORE 2 is on the bus as %04x:%04x bcdDevice 0x%04x, so it booted from U101 and JP2's "
+                    "cap is on. Unplug it, pull the cap straight off JP2, plug it in, and LOAD again",
+                 k.vid, k.pid, k.bcd_device);
+            k2_fx2_close(g);
+            set_check(w, CR_BARE, CK_FAIL, "KORE 2 booted: cap still on?");
+        } else
+            set_check(w, CR_BARE, CK_FAIL, "no 04b4:8613 (see log)");
+        skip_from(w, CR_BARE + 1);
+        return;
+    }
+    SDL_LockMutex(w->lock);
+    int refuse = w->st.dev == DEV_HELD && w->held_known && w->held_bus == bare.bus && w->held_addr == bare.address;
+    if (!refuse) {
+        w->st.dev = DEV_AS_PLUGGED;
+        w->held_known = 0;
+    }
+    SDL_UnlockMutex(w->lock);
+    if (refuse) {
+        wlog(w, "rescue: refused: this bare chip is still held from a failed load. Unplug it and plug it in again");
+        set_check(w, CR_BARE, CK_FAIL, "held from a failed load: replug");
+        skip_from(w, CR_BARE + 1);
+        k2_fx2_close(f);
+        return;
+    }
+    port_text(&bare, where, sizeof where);
+    wlog(w, "rescue: bare chip %04x:%04x bcdDevice 0x%04x, class %02x, bus %u port %s address %u", bare.vid, bare.pid,
+         bare.bcd_device, bare.dev_class, bare.bus, where, bare.address);
+    int n = k2_fx2_get_descriptor(f, 1, 0, 0, buf, sizeof buf);
+    if (n > 0)
+        wlog_hex(w, "bare device", buf, n);
+    n = k2_fx2_get_descriptor(f, 2, 0, 0, buf, sizeof buf);
+    wlog(w, "rescue: its configuration descriptor: %d bytes", n);
+    if (n > 0)
+        wlog_hex(w, "bare config", buf, n);
+    n = k2_fx2_get_descriptor(f, 3, 0, 0, buf, sizeof buf);
+    wlog(w, "rescue: its string 0: %d (%s)", n, n < 0 ? "none: a libusb error, -9 is a stall" : "bytes");
+    int drv = k2_fx2_driver_active(f, 0);
+    wlog(w, "rescue: a driver of the OS on its interface 0: %s",
+         drv == 1 ? "yes (on Linux, usbtest; the load needs no interface)" : drv == 0 ? "no" : "the OS does not say");
+    /* first contact over 0xA0 is a read: the 8051 stays in reset (libkore2
+     * releases a bare chip only after a verified load) */
+    uint8_t ram[16];
+    cb_ctx c0 = {w, -1, -1};
+    k2_fx2_cb cb0 = {cb_log, cb_progress, &c0};
+    if (k2_fx2_peek(f, 0x0000, ram, sizeof ram, &cb0) != K2_FX2_OK) {
+        set_check(w, CR_BARE, CK_FAIL, "0xA0 read failed (see log)");
+        skip_from(w, CR_BARE + 1);
+        k2_fx2_close(f);
+        return;
+    }
+    wlog_hex(w, "bare RAM 0000", ram, sizeof ram);
+    set_check(w, CR_BARE, CK_PASS, "%x.%02x, port %s, 0xA0 read ok", bare.bcd_device >> 8, bare.bcd_device & 0xff,
+              where);
+
+    int bcd = sm_backup(w, CR_BACKUP, &v8);
+    if (bcd < 0) {
+        skip_from(w, CR_BACKUP + 1);
+        k2_fx2_close(f);
+        return;
+    }
+
+    /* Armed before the load, as SM's rescue: the live view has no device now
+     * (04b4:8613 is not ours), so the watch's "lost" is already true, and the
+     * firmware's first input passes the panel check. */
+    SDL_LockMutex(w->lock);
+    w->watch = 1;
+    w->watch_rescue = 1;
+    w->rescue_play = 1;
+    w->play_down = 0;
+    w->saw_lost = 0;
+    w->replug_check = CR_PANEL;
+    SDL_UnlockMutex(w->lock);
+    wlog(w, "rescue: loading the backup's firmware into RAM through the bare chip");
+    cb_ctx c = {w, CR_RAMTEST, CR_LOAD};
+    k2_fx2_cb cb = {cb_log, cb_progress, &c};
+    set_check(w, CR_RAMTEST, CK_RUN, NULL);
+    k2_fx2_result r = k2_fx2_load(f, &v8, 1, &cb);
+    k2_fx2_close(f);
+    if (r != K2_FX2_OK) {
+        SDL_LockMutex(w->lock);
+        w->watch = 0;
+        w->watch_rescue = 0;
+        w->rescue_play = 0;
+        if (r == K2_FX2_LEFT_HELD) {
+            w->st.dev = DEV_HELD;
+            w->held_known = 1;
+            w->held_bus = bare.bus;
+            w->held_addr = bare.address;
+            w->running = FW_TEST_NONE;
+        }
+        SDL_UnlockMutex(w->lock);
+        int at = get_check(w, CR_RAMTEST) == CK_PASS ? CR_LOAD : CR_RAMTEST;
+        set_check(w, at, CK_FAIL, r == K2_FX2_LEFT_HELD ? "8051 LEFT IN RESET: replug" : r == K2_FX2_FAILED
+                                                                                        ? "pattern failed; nothing loaded"
+                                                                                        : "hold failed; nothing changed");
+        wlog(w, "rescue: nothing runs on the bare chip now (its 8051 stays in reset). Unplug it, put JP2's cap back, "
+                "and plug it in: it boots from U101 as before");
+        skip_from(w, at + 1);
+        return;
+    }
+    set_check(w, CR_LOAD, CK_PASS, "%u B, 16 KB read back same", v8.bytes);
+    SDL_LockMutex(w->lock);
+    w->st.dev = DEV_LOADED;
+    SDL_strlcpy(w->st.dev_image, "v8 from the backup", sizeof w->st.dev_image);
+    w->st.inputs = 1;
+    w->running = FW_TEST_NONE;
+    SDL_UnlockMutex(w->lock);
+
+    /* it must start as it does from U101: off the bus, back as 17cc:4712 */
+    set_check(w, CR_ONBUS, CK_RUN, "waiting for 17cc:4712");
+    f = wait_port(w, "rescue", &bare, &bare, bcd, &stock, &ms);
+    if (!f) {
+        SDL_LockMutex(w->lock);
+        w->watch = 0;
+        w->watch_rescue = 0;
+        w->rescue_play = 0;
+        SDL_UnlockMutex(w->lock);
+        set_check(w, CR_ONBUS, CK_FAIL, "not back as 17cc:4712 %x.%02x", (unsigned)bcd >> 8, (unsigned)bcd & 0xff);
+        skip_from(w, CR_ONBUS + 1);
+        return;
+    }
+    k2_fx2_close(f);
+    wlog(w, "rescue: the backup's firmware is on the bus after %u ms as 17cc:4712 bcdDevice 0x%04x, address %u", ms,
+         stock.bcd_device, stock.address);
+    set_check(w, CR_ONBUS, CK_PASS, "%x.%02x after %u ms", stock.bcd_device >> 8, stock.bcd_device & 0xff, ms);
+
+    /* the panel: a press shows the PSoCs answer over I2C with the cap off */
+    if (get_check(w, CR_PANEL) == CK_WAIT) /* a press may have come already */
+        set_check(w, CR_PANEL, CK_RUN, "press PLAY, alone");
+    SDL_LockMutex(w->lock);
+    if (w->watch_rescue) /* not yet seen by the live view */
+        SDL_strlcpy(w->st.prompt, "The backup's firmware runs from RAM: press PLAY on the KORE 2, and let go",
+                    sizeof w->st.prompt);
+    SDL_UnlockMutex(w->lock);
+    wlog(w, "rescue: press PLAY on the KORE 2 (alone) and let go. If the panel stays dark and PLAY does nothing, wait: "
+            "this check fails after %u s",
+         RESCUE_ASK_MS / 1000);
+    Uint64 end = SDL_GetTicks() + RESCUE_ASK_MS;
+    while (get_check(w, CR_PANEL) == CK_RUN && !quitting(w) && SDL_GetTicks() < end)
+        SDL_Delay(50);
+    SDL_LockMutex(w->lock);
+    int timed_out = w->watch_rescue;
+    if (timed_out) {
+        w->watch = 0;
+        w->watch_rescue = 0;
+        w->rescue_play = 0;
+    }
+    w->st.prompt[0] = 0;
+    SDL_UnlockMutex(w->lock);
+    if (timed_out && !quitting(w)) {
+        wlog(w, "rescue: no press of PLAY within %u s. The firmware is on the bus, so the load worked; the panel's chips did "
+                "not answer it. That fits JP2's cap carrying the I2C bus's pull-up (notes 10.26)",
+             RESCUE_ASK_MS / 1000);
+        set_check(w, CR_PANEL, CK_FAIL, "no PLAY: panel cut off too?");
+    } else if (!quitting(w))
+        wlog(w, "rescue: so with the cap off the panel's chips still answer: the cap hides U101 alone");
+
+    /* back to normal: the cap on, and U101 boots stock again */
+    arm_replug(w, CR_REPLUG);
+    set_check(w, CR_REPLUG, CK_RUN, "unplug, cap on, plug in, press");
+    wlog(w, "rescue: now unplug the KORE 2, push JP2's cap back on, plug it in, and press a button");
+}
+
 /* ---- load ---- */
 
 static void load_and_check(fw_worker *w)
@@ -2994,6 +3209,9 @@ static void load_and_check(fw_worker *w)
     static const char *const sm[] = {"RAM write test (256 B)",  "Load + 16 KB verify",     "Chip's own USB device",
                                      "Peek through it: K2SM",   "Chip's device, again",    "Backup file (u101-*.bin)",
                                      "Load v8 from the backup", "v8 runs: press a button", "Replug: stock is back"};
+    static const char *const rescue[] = {"Bare chip: 04b4:8613",     "Backup file (u101-*.bin)", "RAM write test (256 B)",
+                                         "Load v8 from the backup",  "v8 on the bus: 17cc:4712", "Panel answers: PLAY",
+                                         "Cap on, replug: stock"};
     static const char *const plain[] = {"RAM write test (256 B)", "Load + 16 KB verify", "Replug: stock is back"};
     int ri = 0, li = 1, replug = 2; /* check indices of the RAM test, the load and the replug */
     int inputs = e->test == FW_TEST_M3 || e->test == FW_TEST_M4 || e->test == FW_TEST_M5 ||
@@ -3058,6 +3276,11 @@ static void load_and_check(fw_worker *w)
     } else if (e->test == FW_TEST_B2) {
         SET_CHECKS(w, title, b2);
         replug = CB2_REPLUG;
+    } else if (e->test == FW_TEST_RESCUE) {
+        SET_CHECKS(w, title, rescue);
+        w->m5_replug = 0;
+        rescue_checks(w); /* loads no file of the list, and arms its own replug */
+        return;
     } else
         SET_CHECKS(w, title, plain);
 
@@ -3333,7 +3556,7 @@ void fw_get(fw_worker *w, fw_status *out)
 
 void fw_observe_source(fw_worker *w, const fw_seen *s)
 {
-    int pass = -1, rescue = -1, ctl = -1, ctl_state = CK_RUN, ctl_mask = 0;
+    int pass = -1, rescue = -1, ctl = -1, ctl_state = CK_RUN, ctl_mask = 0, play_pass = 0;
     int ans = -1, ans_state = CK_RUN, ans_next = -1;
     /* an image of ours in RAM that reports its controls: fw-A's clones, and fw-B from B2 on over MIDI */
     int ours = s->live && (is_clone_bcd(s->bcd) || is_fwb_bcd(s->bcd));
@@ -3402,6 +3625,20 @@ void fw_observe_source(fw_worker *w, const fw_seen *s)
              * an image that reports it (M3 on) does not count. */
             w->saw_lost = 1;
             w->base_events = s->events;
+        } else if (stock && w->saw_lost && s->events > w->base_events && w->watch_rescue && w->rescue_play) {
+            /* PLAY alone down, then every button up */
+            if (s->down == 1u << IO_PLAY)
+                w->play_down = 1;
+            else if (s->down && w->play_down)
+                w->play_down = 0; /* another button with it: start over */
+            else if (!s->down && w->play_down) {
+                w->watch = 0;
+                w->watch_rescue = 0;
+                w->rescue_play = 0;
+                w->st.prompt[0] = 0;
+                rescue = w->replug_check;
+                play_pass = 1;
+            }
         } else if (stock && w->saw_lost && s->events > w->base_events && w->watch_rescue) {
             w->watch = 0;
             w->watch_rescue = 0;
@@ -3451,7 +3688,7 @@ void fw_observe_source(fw_worker *w, const fw_seen *s)
         }
     }
     if (rescue >= 0) {
-        set_check(w, rescue, CK_PASS, "v8 runs from RAM: inputs arrive");
+        set_check(w, rescue, CK_PASS, play_pass ? "PLAY down and up, alone" : "v8 runs from RAM: inputs arrive");
         wlog(w, "rescue: the firmware loaded from the backup reports input as bcdDevice 0x%04x: the chip's own device took "
                 "the load, and the panel works",
              s->bcd);
