@@ -4,6 +4,11 @@
  * after panel.h (it raises the IO interrupt through panel_isr0). Reads follow
  * the FX2 TRM's sequence as fw/tests/test_inputs.c models it; writes (B3 on)
  * are logged per transfer, and the LED PSoCs' state and the touch config kept.
+ *
+ * The encoder PSoC (0x23) is modelled as B3 and B4 on the unit suggest
+ * (FIRMWARE_NOTES 10.28): it raises INT1 once, then not again until its block
+ * has been read (m.erp_armed), and it starts unarmed, as the firmware found it
+ * after the RAM load. A test raises it through psoc_erp(), which respects that.
  */
 #ifndef FWB_TEST_PSOC_H
 #define FWB_TEST_PSOC_H
@@ -31,6 +36,8 @@ static struct {
     int pe7_at_read; /* PE7 when the IO block's transfer started */
     int writing;     /* a write transfer is open: its bytes go to wcur */
     int nack_data;   /* the slave NACKs data bytes of writes (its address still ACKed) */
+    int erp_armed;   /* the encoder PSoC's block has been read since its last INT1 */
+    int erp_dead;    /* its INT1 never comes, read or not */
 } m;
 
 /* Writes, as each slave received them (B3 on): every transfer ended by a STOP
@@ -138,6 +145,8 @@ void host_i2dat_set(uint8_t v)
         return; /* reads[] counts read transfers only */
     m.idx = 0;
     m.reads[m.addr7]++;
+    if (m.addr7 == A_ERP)
+        m.erp_armed = 1;
     if (m.addr7 == A_IO)
         m.pe7_at_read = IOE & PE7;
 }

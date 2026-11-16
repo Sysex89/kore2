@@ -99,3 +99,5 @@ An image that ran on the unit, as it was built then. A later change to `common/`
 |---|---|---|---|
 | B0 | `0f7696f` | `d557ad41175d8dcaeb349cdcbd03d451` | 2026-11-07, passed (MILESTONES.md B0) |
 | B1 | `b8e4743` | `777ccf8e1015690824d93c72f076e587` | 2026-11-08, passed (MILESTONES.md B1) |
+| B3 | `2393000` | `90b6782fd5ad525d98d1c5ed7904ec2d` | 2026-11-16, 12 of 13: no knob turn (MILESTONES.md B3, notes 10.28) |
+| B4 | `367278f` | `68c3a7304139027b834562bc5e2af6a4` | 2026-11-16, 14 of 15: no knob turn (MILESTONES.md B4, notes 10.28) |

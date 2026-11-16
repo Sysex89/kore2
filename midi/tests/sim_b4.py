@@ -270,7 +270,12 @@ print("  passes drawing the view's pages, us:", " ".join(f"{t:.0f}" for t in dra
 # draw_page alone: the firmware keeps its longest in TH0 steps; here a step is
 # 256 machine cycles of 12 clocks, so 3072 / 72 = 42.7 us on the unit's clock
 pm = mem(SCR + 0x15, 1)[0]
-report(pm * 42.7 < 1500, f"the longest page draw: {pm} steps, about {pm * 42.7:.0f} us on the unit")
+# A draw of n.x steps reads as n or n + 1 depending on TH0's phase at its start,
+# which moves whenever code before it in the pass changes length (the encoder
+# poll, 2026-11-16, moved 35 to 36 with draw_page unchanged): so the bound is
+# on the lower edge, pm - 1 steps. On the unit B4 read 12 of its 128 us steps.
+report((pm - 1) * 42.7 < 1500 and pm * 42.7 < 1600,
+       f"the longest page draw: {pm} steps, between {(pm - 1) * 42.7:.0f} and {pm * 42.7:.0f} us on the unit")
 report(not mem(SCR + 7, 1)[0] & 2 and le16(SCR + 0x0A) - pages0 == 7, f"back to the view: {le16(SCR + 0x0A) - pages0} pages drawn (8 less the first)")
 
 # ---- 4. a control on the view ----

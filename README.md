@@ -50,7 +50,7 @@ Build, from the top of this folder (always build on the machine you run on):
 ```
 make -C kore2view        # the app (also builds libkore2)
 make -C fw               # the test firmware, fw/build/m0.ihx and m1.ihx
-make -C midi             # the USB-MIDI firmware, midi/build/b0.ihx, b1.ihx and b2.ihx
+make -C midi             # the USB-MIDI firmware, midi/build/b0.ihx .. b4.ihx
 ```
 
 If `make -C fw` fails, copy the `.ihx` files you were sent into `fw/build/` instead.
@@ -113,6 +113,8 @@ That first sheet came back: the boot chip is not write-protected by the board, a
 ### Test firmware B4 (the display)
 
 B4 is B3 plus the display. After start-up the display says `KORE 2`; then it names the last control you moved, the MIDI message it sent and its value. A music program can also draw on it. Run B3 first if you have not yet. Close any music program that uses MIDI first.
+
+**Run it again (fixed 2026-11-16).** The first runs of B3 and B4 passed everything except the knobs: no knob turn reached the app, because the firmware never read the knobs' chip (notes 10.28). Pull and rebuild (step 2 does both) and run B4 once more, all steps. At step 6, turn each knob a little, both ways, and say whether the display shows `KNOB n` with steps that follow your hand. Running B3 again is optional.
 
 1. Plug the MIDI cable from the controller's **MIDI OUT** to its own **MIDI IN**, as for B3.
 2. Pull, then `make -C kore2view && make -C midi`, run `sudo ./kore2view --detach`, pick `b4.ihx` in the dropdown and click LOAD twice.

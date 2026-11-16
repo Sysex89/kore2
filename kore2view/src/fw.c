@@ -2404,6 +2404,10 @@ static void fwb_log_block(fw_worker *w, const uint8_t *d)
             "(flags %02x)",
          tag, le16(d + 0x80), le16(d + 0x82), le16(d + 0x84), le16(d + 0x86), le16(d + 0x88), le16(d + 0x8A),
          !!(d[0xA7] & 1) + !!(d[0xA7] & 2) + !!(d[0xA7] & 4), d[0xA7]);
+    /* 0xCB..0xCD were reserved (zero) before the encoder poll (notes 10.28) */
+    wlog(w, "%s encoders: %u reads not from INT1 (the one at the start, then the 100 ms poll), %u of them with news (an INT1 "
+            "missed)",
+         tag, le16(d + 0xCB), d[0xCD]);
     wlog(w, "%s I2C: %u reads failed (%u of them timed out), the last read's status %u, %u waits for STOP ran out; I2CTL %02x "
             "(%s)",
          tag, d[0x8C], d[0x8E], d[0x8D], d[0xC0], d[0x9C], d[0x9C] & 1 ? "400 kHz" : "100 kHz");
@@ -2682,6 +2686,8 @@ static void fwb_peek(fw_worker *w, k2_fx2 *f, int idx, const fwb_run *r, int lev
         set_check(w, idx, CK_FAIL, "I2C: %u failed, %u timeouts, %u STOP", d[0x8C], d[0x8E], d[0xC0]);
     else if (r_io < 2 || r_an < 1)
         set_check(w, idx, CK_FAIL, "IO read %u times, analog %u: no beat?", r_io, r_an);
+    else if (r_erp < 2) /* the read at the start and at least one poll: B3 and B4 read none (notes 10.28) */
+        set_check(w, idx, CK_FAIL, "encoders read %u times: knobs deaf", r_erp);
     else if (ev != r->got_ev[0])
         set_check(w, idx, CK_FAIL, "%u events counted, %u read", ev, r->got_ev[0]);
     else if (le16(d + 0x9E) != r->sent_ev[0])

@@ -86,8 +86,27 @@ dev = Device(IHX, RST)
 cmd, mem, setx = dev.cmd, dev.mem, dev.setx
 report = Report()
 
-# the panel: what each PSoC returns, by 8-bit read address
-blocks = {A_ERP: bytes(16), A_IO: bytes(7), A_ANALOG: bytes(9)}
+
+def capture_blocks(name, limit):
+    out = []
+    with open(os.path.join(CAPTURES, name)) as f:
+        for line in f:
+            p = line.split()
+            if len(p) >= 18 and p[0].isdigit() and p[1] == "02":
+                out.append(bytes(int(x, 16) for x in p[2:18]))
+                if len(out) == limit:
+                    break
+    return out
+
+
+N_BLOCKS = int(os.environ.get("SIM_B2_BLOCKS", "80"))  # fewer for a quick look at the timing
+PAIRS = [(7, 5), (12, 14), (15, 13), (0, 2), (3, 1), (8, 10), (11, 9), (4, 6)]
+
+
+caps = capture_blocks("knob1.txt", N_BLOCKS)
+# the panel: what each PSoC returns, by 8-bit read address; the encoder PSoC
+# holds knob1.txt's first block from the start (the firmware reads it there)
+blocks = {A_ERP: caps[0], A_IO: bytes(7), A_ANALOG: bytes(9)}
 reads = []       # (address, length, IOE) of each stubbed read
 real_i2c = False  # let the next read through to the real code
 
@@ -207,7 +226,8 @@ setx(USBCS, [0x82])
 setx(EP2CS, [EMPTY])
 setx(EP6CS, [0])
 dev.auto_take = True
-report([r[:2] for r in reads] == [(A_IO, 7)], f"the start: one read of the IO block before the loop ({[(hex(a), n) for a, n, _ in reads]})")
+report([r[:2] for r in reads] == [(A_IO, 7), (A_ERP, 16)],
+       f"the start: one read of the IO block and one of the encoder block before the loop ({[(hex(a), n) for a, n, _ in reads]})")
 oe = [sfr(a) for a in (0xB2, 0xB3, 0xB4, 0xB5, 0xB6)]
 report(oe == [0x08, 0xFF, 0xF7, 0xFF, 0xFF], f"port directions OEA..OEE {bytes(oe).hex(' ')} (stock: 08 ff f7 ff ff)")
 ie, tcon, tmod = sfr(IE), sfr(TCON), sfr(TMOD)
@@ -259,20 +279,6 @@ report(ev == [(0x0B, 0xB0, 24, 0), (0x0B, 0xB0, 15, 61)], f"released, and three 
 
 
 # ---- 4. knob 1's capture ----
-def capture_blocks(name, limit):
-    out = []
-    with open(os.path.join(CAPTURES, name)) as f:
-        for line in f:
-            p = line.split()
-            if len(p) >= 18 and p[0].isdigit() and p[1] == "02":
-                out.append(bytes(int(x, 16) for x in p[2:18]))
-                if len(out) == limit:
-                    break
-    return out
-
-
-N_BLOCKS = int(os.environ.get("SIM_B2_BLOCKS", "80"))  # fewer for a quick look at the timing
-PAIRS = [(7, 5), (12, 14), (15, 13), (0, 2), (3, 1), (8, 10), (11, 9), (4, 6)]
 
 
 class RefKnob:
@@ -302,8 +308,9 @@ class RefKnob:
         return -steps
 
 
-caps = capture_blocks("knob1.txt", N_BLOCKS)
 ref = [RefKnob() for _ in range(8)]
+for k, (ia, ib) in enumerate(PAIRS):  # the read at the start: every knob's first sample
+    ref[k].update(caps[0][ia], caps[0][ib])
 want, have, n_cc = [0] * 8, [0] * 8, 0
 took = []  # clocks of the pass that handled each block
 bad = []
@@ -325,11 +332,10 @@ for blk in caps:
 report(len(caps) == N_BLOCKS and not bad, f"{len(caps)} encoder blocks of knob1.txt gave {n_cc} relative CCs and nothing else {bad[:3]}")
 report(all(abs(h - w) <= 1 for h, w in zip(have, want)) and (abs(have[0]) > 50 or N_BLOCKS < 80),
        f"steps per knob {have}, the reference model {want}")
-# The first block is every knob's first sample, so all eight are decoded. Later a knob that turned costs about
+# The first block equals the one read at the start, which was every knob's first sample. A knob that turned costs about
 # 450 us, one whose bytes only jittered about 160 us, and one whose bytes are as they were 37 us (profiled).
 # The I2C read itself is stubbed here: on the unit 16 bytes at 100 kHz add about 1.7 ms to such a pass.
 later = sorted(took[1:])
-report(took[0] / 72 < 4000, f"the pass with the first encoder block (eight first samples): {took[0] / 72:.0f} us on the unit's clock")
 report(later[-1] / 72 < 2500, f"the passes with the later blocks: median {later[len(later) // 2] / 72:.0f} us, longest {later[-1] / 72:.0f} us")
 idle0 = clocks()
 for _ in range(20):
@@ -375,8 +381,11 @@ u16 = lambda o: dbg[o] | dbg[o + 1] << 8  # noqa: E731
 report(dbg[:4] == b"K2B2" and dbg[4] == 3 and dbg[5] == 1 and dbg[6] == 0x03, f"debug block: {dbg[:4]!r}, layout {dbg[4]}, flags {dbg[6]:02x}")
 n_io = sum(1 for r in reads if r[0] == A_IO)
 report((u16(0x80), u16(0x82), u16(0x84)) == (6, 2, N_BLOCKS), f"interrupts: IO {u16(0x80)}, analog {u16(0x82)}, encoders {u16(0x84)}")
-report((u16(0x86), u16(0x88), u16(0x8A)) == (n_io, 2, N_BLOCKS) and n_io == 6,
-       f"blocks read: IO {u16(0x86)} (with the one at the start), analog {u16(0x88)}, encoders {u16(0x8A)}")
+n_erp = sum(1 for r in reads if r[0] == A_ERP)
+report((u16(0x86), u16(0x88), u16(0x8A)) == (n_io, 2, n_erp) and n_io == 6,
+       f"blocks read: IO {u16(0x86)} (with the one at the start), analog {u16(0x88)}, encoders {u16(0x8A)} of {n_erp}")
+report(u16(0xCB) == n_erp - N_BLOCKS and u16(0xCB) >= 1 and dbg[0xCD] == 0,
+       f"encoder reads not from INT1: {u16(0xCB)} (the one at the start, then the 100 ms poll), {dbg[0xCD]} of them new")
 report((u16(0x90), u16(0x92), u16(0x94), u16(0x96), u16(0x98)) == (3, 2, n_cc, 2, 2),
        f"events: buttons {u16(0x90)}, touch {u16(0x92)}, knob {u16(0x94)}, wheel {u16(0x96)}, jacks {u16(0x98)}")
 report(u16(0x9E) == 2 and dbg[0x9A] == 0 and dbg[0xC1] == 0 and dbg[0xC2] == 0,

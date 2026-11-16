@@ -88,7 +88,14 @@ static void psoc_analog(void)
     IOC &= (uint8_t)~PC3;
     panel_isr0();
 }
-static void psoc_erp(void) { panel_isr1(); }
+/* the encoder PSoC has news: INT1, if a read has armed it (psoc.h) */
+static void psoc_erp(void)
+{
+    if (!m.erp_armed || m.erp_dead)
+        return;
+    m.erp_armed = 0;
+    panel_isr1();
+}
 
 /* The events the host has read, decoded by libkore2's map. */
 #define EVMAX 20000
@@ -131,6 +138,25 @@ static void run_ms(double ms)
 }
 
 static uint8_t boot_io[7]; /* what the IO PSoC holds when the firmware starts */
+/* What the encoder PSoC holds then: every knob at boot_turn, or boot_erp if
+ * boot_erp_set. The firmware reads it at the start as its knobs' baseline. */
+static double boot_turn[8] = {3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0};
+static uint8_t boot_erp[16];
+static int boot_erp_set;
+
+/* a knob's two wipers at `turn` turns: triangles a quarter turn apart */
+static uint8_t tri(double x)
+{
+    x -= (long)x;
+    double v = x < 0.5 ? x * 2 : 2 - x * 2;
+    return (uint8_t)(v * 254 + 0.5);
+}
+
+static void set_knob(int k, double turn)
+{
+    slave[A_ERP][knob_pair[k][0]] = tri(turn);
+    slave[A_ERP][knob_pair[k][1]] = tri(turn + 0.25);
+}
 
 static void boot(int configured)
 {
@@ -144,6 +170,10 @@ static void boot(int configured)
     memset(present, 0, sizeof present);
     present[A_ERP] = present[A_IO] = present[A_ANALOG] = 1;
     memcpy(slave[A_IO], boot_io, 7);
+    for (int k = 0; k < 8; k++)
+        set_knob(k, boot_turn[k]);
+    if (boot_erp_set)
+        memcpy(slave[A_ERP], boot_erp, 16);
     IOA = 0x03; /* both interrupt pins high: nothing waiting */
     leaving = -1;
     wire_n = 0;
@@ -229,10 +259,13 @@ static void test_init(void)
     CHECK((TCON & (TCON_IT0 | TCON_IT1)) == (TCON_IT0 | TCON_IT1), "INT0/INT1 not edge-triggered: TCON %02x", TCON);
     CHECK((IE & (IE_EX0 | IE_EX1 | IE_EA | IE_ES0)) == (IE_EX0 | IE_EX1 | IE_EA | IE_ES0), "IE %02x", IE);
     CHECK((TMOD & 0x0F) == TMOD_T0_16BIT && (TCON & TCON_TR0), "timer 0: TMOD %02x TCON %02x", TMOD, TCON);
-    CHECK(m.reads[A_IO] == 1 && m.reads[A_ERP] == 0 && m.reads[A_ANALOG] == 0, "boot reads: IO %d, encoders %d, analog %d",
+    CHECK(m.reads[A_IO] == 1 && m.reads[A_ERP] == 1 && m.reads[A_ANALOG] == 0, "boot reads: IO %d, encoders %d, analog %d",
           m.reads[A_IO], m.reads[A_ERP], m.reads[A_ANALOG]);
-    CHECK(m.clocked == 7 && m.nacked_at == 6 && m.extra_clocks == 0 && !m.ea_on_last, "the boot read: %d bytes, NACK at %d",
+    CHECK(m.clocked == 16 && m.nacked_at == 15 && m.extra_clocks == 0 && !m.ea_on_last, "the boot read of the encoders: %d bytes, NACK at %d",
           m.clocked, m.nacked_at);
+    CHECK(m.erp_armed && DBGP.reads_erp == 1 && DBGP.erp_polls == 1 && DBGP.erp_poll_news == 0 && DBGP.int1 == 0,
+          "the encoder PSoC not answered at the start: armed %d, reads %d, polls %d, news %d", m.erp_armed, DBGP.reads_erp, DBGP.erp_polls,
+          DBGP.erp_poll_news);
     CHECK(!(IOE & PE7) && panel_pending == 0, "PE7 or a flag left after the start");
     CHECK(DBG.version == PANEL_DEBUG_VERSION && DBG.magic[3] == '2', "debug block version %d", DBG.version);
     CHECK(DBGP.boot_pins == 0x03 && DBGP.reads_io == 1, "boot pins %02x", DBGP.boot_pins);
@@ -260,7 +293,7 @@ static void test_init(void)
     IOA = 0x03;
     pump();
     pump();
-    CHECK(panel_pending == 0 && m.reads[A_ERP] == 1 && !(IOE & PE7), "pending %02x after two passes", panel_pending);
+    CHECK(panel_pending == 0 && m.reads[A_ERP] == 3 && !(IOE & PE7), "pending %02x after two passes", panel_pending);
 }
 
 /* ---- 3. buttons: their CCs, the release debounce, bits with no button ---- */
@@ -406,33 +439,24 @@ static void test_analog(void)
 }
 
 /* ---- 6. knobs: relative CCs, a fast turn split, the per-pass share ---- */
-static uint8_t tri(double x)
-{
-    x -= (long)x;
-    double v = x < 0.5 ? x * 2 : 2 - x * 2;
-    return (uint8_t)(v * 254 + 0.5);
-}
-
-static void set_knob(int k, double turn)
-{
-    slave[A_ERP][knob_pair[k][0]] = tri(turn);
-    slave[A_ERP][knob_pair[k][1]] = tri(turn + 0.25);
-}
-
 static void test_knobs(void)
 {
+    for (int k = 0; k < 8; k++)
+        boot_turn[k] = 10.1 + k * 0.11;
     boot(1);
+    for (int k = 0; k < 8; k++)
+        boot_turn[k] = 3.0;
     k2_knob ref[8];
     long want[8] = {0}, have[8] = {0};
     for (int k = 0; k < 8; k++) {
         k2_knob_init(&ref[k]);
-        set_knob(k, 10.1 + k * 0.11);
+        k2_knob_update(&ref[k], slave[A_ERP][knob_pair[k][0]], slave[A_ERP][knob_pair[k][1]]); /* the read at the start */
     }
     psoc_erp();
     pump();
     for (int k = 0; k < 8; k++)
         k2_knob_update(&ref[k], slave[A_ERP][knob_pair[k][0]], slave[A_ERP][knob_pair[k][1]]);
-    CHECK(got_n == 0 && m.reads[A_ERP] == 1 && m.clocked == 16, "the first encoder block: %d events", got_n);
+    CHECK(got_n == 0 && m.reads[A_ERP] == 2 && m.clocked == 16, "the encoder block as at the start: %d events", got_n);
     /* knob 3 turns slowly one way, knob 6 fast the other */
     for (int i = 1; i <= 400; i++) {
         set_knob(2, 10.1 + 2 * 0.11 + i * 0.004);
@@ -545,7 +569,7 @@ static void test_backpressure(void)
     set_knob(0, 3.3);
     psoc_erp();
     b2_pass();
-    CHECK(m.reads[A_IO] == 2 && m.reads[A_ERP] == 2 && panel_pending == 0, "not configured: the blocks are still read");
+    CHECK(m.reads[A_IO] == 2 && m.reads[A_ERP] == 3 && panel_pending == 0, "not configured: the blocks are still read");
     setup(0x00, 9, 1, 0);
     run_ms(30);
     CHECK(got_n == 0 && in_waiting == 0, "configured later: %d stale events", got_n);
@@ -592,7 +616,7 @@ static void test_i2c_errors(void)
     pump();
     m.stuck = 0;
     run_ms(2);
-    CHECK(got_n == 0 && DBGP.reads_erp == 1 && DBGP.i2c_timeouts == 1, "a block cut short was used: %d events", got_n);
+    CHECK(got_n == 0 && DBGP.reads_erp == 2 && DBGP.i2c_timeouts == 1, "a block cut short was used: %d events", got_n);
     /* STOP never clears: counted, and the block still counts */
     m.stop_stuck = 1;
     slave[A_IO][1] = 0x40;
@@ -667,12 +691,67 @@ static void test_loop(void)
     const uint8_t *d = FX2_XBUF(DEBUG_ADDR);
     CHECK(!memcmp(d, "K2B2", 4) && d[4] == 3, "magic and version");
     CHECK(d[0x80] == 1 && d[0x82] == 1 && d[0x84] == 1, "interrupt counts at 0x80: %d %d %d", d[0x80], d[0x82], d[0x84]);
-    CHECK(d[0x86] == 2 && d[0x88] == 1 && d[0x8A] == 1, "read counts at 0x86: %d %d %d", d[0x86], d[0x88], d[0x8A]);
+    CHECK(d[0x86] == 2 && d[0x88] == 1 && d[0x8A] == 2, "read counts at 0x86: %d %d %d", d[0x86], d[0x88], d[0x8A]);
     CHECK(d[0x8C] == 0 && d[0x8D] == 0 && d[0x8F] == 0x03, "I2C status and boot pins");
     CHECK(d[0x90] == 1 && d[0x96] == 1, "event counts at 0x90: buttons %d, wheel %d", d[0x90], d[0x96]);
     CHECK(d[0xA0] == 0x04 && d[0xA4] == 0x77 && d[0xA8] == 0x50 && d[0xB7] == 0x5F && d[0xBE] == 0x01 && d[0xBF] == 0x23,
           "the last blocks at 0xA0, 0xA8, 0xB8");
     CHECK(d[0xC3] == 0x03, "baselines at 0xC3: %02x", d[0xC3]);
+    CHECK(d[0xCB] == 1 && d[0xCC] == 0 && d[0xCD] == 0, "encoder polls at 0xCB: %d, news at 0xCD: %d", d[0xCB], d[0xCD]);
+}
+
+/* ---- 6b. the encoder PSoC that waits for a read (B3 and B4 on the unit, notes 10.28) ---- */
+static void test_erp_wait(void)
+{
+    /* it starts unarmed; the read at the start arms it, so the first turn is heard */
+    boot(1);
+    CHECK(m.erp_armed, "the read at the start left the encoder PSoC waiting");
+    set_knob(0, 3.02);
+    psoc_erp();
+    run_ms(5);
+    long sum = 0;
+    for (int i = 0; i < got_n; i++)
+        sum += got[i].type == K2_EV_KNOB && got[i].index == 0 ? got[i].value : 0;
+    CHECK(got_n >= 1 && sum < -3 && DBGP.int1 == 1 && m.erp_armed, "the first turn after the start: %d events, %ld steps, %d INT1", got_n, sum,
+          DBGP.int1);
+    /* a turn reported every 20 ms: no poll in between */
+    unsigned polls = DBGP.erp_polls;
+    for (int i = 1; i <= 50; i++) {
+        set_knob(0, 3.02 + i * 0.005);
+        psoc_erp();
+        run_ms(20);
+    }
+    CHECK(DBGP.erp_polls == polls && DBGP.int1 == 51, "a poll while INT1 came every 20 ms: %d polls, %d INT1", DBGP.erp_polls - polls,
+          DBGP.int1);
+    /* at rest: a read every 100 ms, nothing sent, nothing new */
+    got_n = 0;
+    unsigned reads = DBGP.reads_erp;
+    run_ms(1000);
+    CHECK(got_n == 0 && DBGP.reads_erp - reads >= 9 && DBGP.reads_erp - reads <= 10 && DBGP.erp_poll_news == 0,
+          "1 s at rest: %d events, %d reads, %d news", got_n, DBGP.reads_erp - reads, DBGP.erp_poll_news);
+    /* INT1 dead: the poll alone carries a turn, within 100 ms */
+    m.erp_dead = 1;
+    got_n = 0;
+    set_knob(0, 3.6);
+    run_ms(101);
+    sum = 0;
+    for (int i = 0; i < got_n; i++)
+        sum += got[i].type == K2_EV_KNOB && got[i].index == 0 ? got[i].value : 0;
+    CHECK(sum < -100 && DBGP.erp_poll_news == 1 && DBGP.int1 == 51, "INT1 dead: %ld steps in 101 ms, %d polled news", sum, DBGP.erp_poll_news);
+    m.erp_dead = 0;
+    /* a read at the start that fails: the poll asks again */
+    boot_erp_set = 0;
+    boot(1);
+    CHECK(DBGP.reads_erp == 1, "the read at the start");
+    present[A_ERP] = 0;
+    reset_model();
+    panel_debug_boot();
+    panel_init();
+    setup(0x00, 9, 1, 0);
+    present[A_ERP] = 1;
+    CHECK(DBGP.reads_erp == 0 && DBGP.i2c_errors == 1, "a NACK at the start: %d reads, %d errors", DBGP.reads_erp, DBGP.i2c_errors);
+    run_ms(101);
+    CHECK(DBGP.reads_erp == 1 && m.erp_armed && got_n == 0, "the poll read it: %d reads, %d events", DBGP.reads_erp, got_n);
 }
 
 /* ---- 10. the captures: the firmware's MIDI against libkore2's events ---- */
@@ -693,9 +772,23 @@ static int capture(const char *dir, const char *name)
             break;
         }
     }
+    /* the encoder PSoC holds the capture's first encoder block from the start too */
+    rewind(f);
+    while (fgets(line, sizeof line, f)) {
+        unsigned v[17];
+        if (sscanf(line, "%*d %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x %x", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7],
+                   &v[8], &v[9], &v[10], &v[11], &v[12], &v[13], &v[14], &v[15], &v[16]) == 17 &&
+            v[0] == 2) {
+            for (int i = 0; i < 16; i++)
+                boot_erp[i] = (uint8_t)v[i + 1];
+            boot_erp_set = 1;
+            break;
+        }
+    }
     rewind(f);
     boot(1);
     memset(boot_io, 0, sizeof boot_io);
+    boot_erp_set = 0;
     k2_state st;
     k2_state_init(&st);
     static k2_event want[EVMAX];
@@ -792,6 +885,7 @@ int main(int argc, char **argv)
     test_touch_wheel();
     test_analog();
     test_knobs();
+    test_erp_wait();
     test_backpressure();
     test_i2c_errors();
     test_loop();

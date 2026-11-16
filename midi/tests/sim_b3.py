@@ -183,8 +183,8 @@ setx(USBCS, [0x82])
 setx(EP2CS, [EMPTY])
 setx(EP6CS, [0])
 dev.auto_take = True
-report(len(log) == 2 and log[0] == ("w", W_CFG, bytes([0x10] + [0x6E] * 8 + [0x02])) and log[1] == ("r", A_IO, 7),
-       f"the start: the touch config, then the IO block ({[(e[0], hex(e[1])) for e in log]})")
+report(len(log) == 3 and log[0] == ("w", W_CFG, bytes([0x10] + [0x6E] * 8 + [0x02])) and log[1] == ("r", A_IO, 7) and log[2] == ("r", 0x47, 16),
+       f"the start: the touch config, then the IO block and the encoder block ({[(e[0], hex(e[1])) for e in log]})")
 ok, d = setup([0x80, 6, 0, 1, 0, 0, 64, 0])
 report(ok and d[12:14] == bytes([0x03, 0xB0]), f"bcdDevice {d[13]:02x}{d[12]:02x}")
 ok, _ = setup([0x00, 9, 1, 0, 0, 0, 0, 0])

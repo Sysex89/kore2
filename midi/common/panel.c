@@ -35,6 +35,8 @@ static __xdata uint16_t pass;
 
 static __xdata uint8_t blk[16]; /* the block being read */
 static __xdata uint8_t have;    /* HAVE_* */
+static __xdata uint8_t erp_th;     /* TH0 when erp_idle was last brought up to date */
+static __xdata uint16_t erp_idle;  /* TH0 steps since the encoder block was last read */
 
 /* Buttons, IO bits 0..23 in three bytes: the debounced state, what the host
  * has been told, and the releases waiting out the debounce with the TH0 at
@@ -153,13 +155,24 @@ static void take_io(void)
     dirty = 1;
 }
 
-static void take_erp(void)
+/* polled: the read came from the poll, not from INT1. Such a block, if it
+ * equals the last one, is not given to the knobs (panel.h). */
+static void take_erp(uint8_t polled)
 {
-    uint8_t k, i, can = umidi_can_put();
+    uint8_t k, i, can = umidi_can_put(), news = 0;
     int16_t steps, lim = can ? PANEL_OWED_MAX : MAP_REL_MAX;
     for (i = 0; i < 16; i++)
-        DBGP.erp[i] = blk[i];
+        if (DBGP.erp[i] != blk[i]) { /* the debug block's copy is the last block read */
+            DBGP.erp[i] = blk[i];
+            news = 1;
+        }
     DBGP.reads_erp++;
+    if (polled) {
+        if (!news)
+            return;
+        if (DBGP.erp_poll_news != 0xFF)
+            DBGP.erp_poll_news++;
+    }
     for (k = 0; k < KNOB_N; k++) {
         steps = knob_update(k, blk[knob_pair[k][0]], blk[knob_pair[k][1]]);
         if (!steps)
@@ -324,16 +337,32 @@ static void forget(void)
     dirty = 0;
 }
 
+/* The encoder block: flagged by INT1, polled, or the one at the start. */
+#define ERP_INT1 0
+#define ERP_POLL 1
+#define ERP_BOOT 2
+static void read_erp(uint8_t why)
+{
+    panel_pending &= (uint8_t)~IN_ERP;
+    erp_idle = 0;
+    if (why != ERP_INT1)
+        DBGP.erp_polls++;
+    if (read_block(I2C_ERP_RD, 16))
+        take_erp(why == ERP_POLL);
+}
+
 void panel_poll(void)
 {
-    uint8_t p = panel_pending;
+    uint8_t p = panel_pending, now = TH0;
+    erp_idle += (uint8_t)(now - erp_th); /* passes are far shorter than TH0's 32.8 ms lap */
+    erp_th = now;
     if (p & IN_IO) {
         if (read_io())
             take_io();
     } else if (p & IN_ERP) {
-        panel_pending &= (uint8_t)~IN_ERP;
-        if (read_block(I2C_ERP_RD, 16))
-            take_erp();
+        read_erp(ERP_INT1);
+    } else if (erp_idle >= PANEL_ERP_POLL_TICKS) {
+        read_erp(ERP_POLL);
     } else if (p & IN_ANALOG) {
         panel_pending &= (uint8_t)~IN_ANALOG;
         if (read_block(I2C_ANALOG_RD, 9))
@@ -403,6 +432,7 @@ void panel_init(void)
     wheel_owed = 0;
     for (i = 0; i < KNOB_N; i++)
         knob_owed[i] = 0;
+    erp_idle = 0;
     for (i = 0; i < 4; i++) {
         an_raw[i] = 0;
         an_val[i] = 0;
@@ -432,6 +462,10 @@ void panel_init(void)
     /* stock reads the IO block once at power-up (0x0E95); here it is the baseline */
     if (read_io())
         take_io();
+    /* fw-B's: the encoder block too, so a PSoC waiting for a read is answered
+     * (panel.h); the first sample of each knob sends nothing */
+    erp_th = TH0;
+    read_erp(ERP_BOOT);
     dirty = 0;
     for (i = 0; i < 7; i++)
         DBGP.boot_io[i] = DBGP.io[i];

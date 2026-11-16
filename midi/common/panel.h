@@ -40,6 +40,17 @@
  * before its read, not after, so a change the PSoC signals during the read
  * is read on the next pass (stock and fw-A lose that edge and wait for the
  * PSoC's next heartbeat, up to a second later).
+ *
+ * The encoder block is also read once at the start, whatever PA1 says, and
+ * again whenever PANEL_ERP_POLL_TICKS have passed without a read. B3 and B4
+ * on the unit (2026-11-16) counted no INT1 at all, at rest or with a knob
+ * turned, where fw-A counted 5 to 18 at rest in every run, and PA1 read high
+ * throughout (FIRMWARE_NOTES 10.28): most likely the encoder PSoC signals
+ * once and then waits for its block to be read, which fw-A's bench did with
+ * command 02 and fw-B never did. Unlike the other two PSoCs it has no
+ * heartbeat to fall back on. A polled block equal to the last one read is
+ * not given to the knobs, so with INT1 working they see the same samples as
+ * stock's host does; one that differs is a missed INT1 and is counted.
  */
 #ifndef FWB_PANEL_H
 #define FWB_PANEL_H
@@ -56,6 +67,7 @@
 #define PANEL_EVENTS_PER_PASS 8  /* so a burst cannot hold up EP0 or the DIN port */
 #define PANEL_OWED_MAX 200       /* knob steps waiting to be sent */
 #define PANEL_ANALOG_HYST 24     /* raw counts a jack must move before a new value is sent */
+#define PANEL_ERP_POLL_TICKS 781 /* 100 ms without an encoder read: read it anyway */
 
 /* The panel's part of the debug block, at 0x3E80 (layout 3; debug.h has the
  * first 0x80 bytes). All u16 little-endian; u8 counters stop at 255. */
@@ -79,7 +91,9 @@ struct fwb_debug_panel {
     uint8_t bounces;                            /* 0xC2 releases the debounce merged away */
     uint8_t have;                               /* 0xC3 b0 an IO baseline, b1 an analog baseline */
     uint8_t boot_io[7];                         /* 0xC4 the IO block read at panel_init */
-    uint8_t reserved[5];                        /* 0xCB */
+    uint16_t erp_polls;                         /* 0xCB encoder reads started by the 100 ms poll (with the one at the start) */
+    uint8_t erp_poll_news;                      /* 0xCD polled blocks that differed from the last: an INT1 missed */
+    uint8_t reserved[2];                        /* 0xCE */
 }
 #ifdef FX2_HOST_TEST
 __attribute__((packed))
@@ -102,13 +116,14 @@ extern __xdata uint8_t panel_touch;
 void panel_debug_boot(void);
 
 /* Stock's port setup and interrupt pins, timer 0 as the debounce clock, the
- * knob state, and one read of the IO block as the baseline. Turns interrupts
- * on. A pin found low counts as pending (fw-A's rule: a PSoC may have pulled
- * it before the RAM load). */
+ * knob state, and one read each of the IO block and the encoder block as the
+ * baselines. Turns interrupts on. A pin found low after those reads counts
+ * as pending (fw-A's rule: a PSoC may have pulled it before the RAM load). */
 void panel_init(void);
 
-/* Once per main-loop pass: reads at most one pending block, lets due
- * releases through, and queues up to PANEL_EVENTS_PER_PASS events. */
+/* Once per main-loop pass: reads at most one pending block (or the encoder
+ * block when its poll is due), lets due releases through, and queues up to
+ * PANEL_EVENTS_PER_PASS events. */
 void panel_poll(void);
 
 /* Once per pass: the counters the interrupts keep, and the pins, into the

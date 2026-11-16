@@ -339,6 +339,13 @@ static uint8_t in_buf[64];
 static uint8_t io[7], analog[9], erp[16], leds[32];
 static int knob_deg[8];
 static int io_pending, erp_pending;
+/* The encoder PSoC raises INT1 for news only once its block has been read
+ * since its last INT1, and it starts so, waiting, as fw-B's B3 and B4 found
+ * it on the unit (FIRMWARE_NOTES 10.28): a firmware that never reads 0x23
+ * unasked hears no knob. News that comes while it waits is signalled as soon
+ * as a read arms it. */
+static int erp_armed;
+static void set_knob(int k);
 static long next_io_beat, next_analog_beat;
 /* LCD controller: 132 columns, the visible 128 from column 4 (NI's blit, splash.c) */
 static uint8_t lcd_ram[8][132];
@@ -479,6 +486,8 @@ uint8_t i2c_read(uint8_t addr8, volatile __xdata uint8_t *buf, uint8_t len)
         return I2C_NACK;
     for (uint8_t i = 0; i < len; i++)
         buf[i] = i < have ? src[i] : 0xFF;
+    if (addr8 == I2C_ERP_RD)
+        erp_armed = 1;
     return I2C_OK;
 }
 
@@ -855,9 +864,10 @@ static void panel(void)
             next_analog_beat = t + 1180;
         }
     }
-    if (erp_pending && !(TCON & TCON_IE1)) {
+    if (erp_pending && erp_armed && !(TCON & TCON_IE1)) {
         TCON |= TCON_IE1;
         erp_pending = 0;
+        erp_armed = 0;
     }
 }
 
@@ -944,6 +954,9 @@ void fdev_start(int cable)
     pthread_mutex_lock(&mu);
     midi_cable = cable;
     u101_fill();
+    for (int k = 0; k < 8; k++) /* the knobs where they rest: real wiper readings, as the PSoC reports them */
+        set_knob(k);
+    erp_armed = 0;
     power_on();
     pthread_mutex_unlock(&mu);
     pthread_create(&thread, NULL, device_main, NULL);
