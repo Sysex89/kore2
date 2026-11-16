@@ -92,7 +92,7 @@ SM tests an idea for later: a "safe mode" that would let a controller be rescued
 
 Separate from the tests above, and done with the controller unplugged: 17 resistance readings on the small boot chip and the jumper next to it. They tell us whether that chip can be written at all and what the jumper is for. The steps, the pin drawing and the table to fill in are in [`docs/multimeter-u101.md`](docs/multimeter-u101.md). The jumper stays on.
 
-That first sheet came back: the boot chip is not write-protected by the board, and the jumper is on one of the boot chip's two signal lines. The second, shorter session is at the end of the same page ("JP2 with the cap off"): seven readings with the cap off, one plug-in with the cap still off to see how the controller starts, and the cap back on.
+That first sheet came back: the boot chip is not write-protected by the board, and the jumper is on one of the boot chip's two signal lines. The second, shorter session is at the end of the same page ("JP2 with the cap off"): seven readings with the cap off, one plug-in with the cap still off to see how the controller starts, and the cap back on. It came back on 2026-11-16: with the cap off the controller starts as the bare USB chip (`04b4:8613`) and ignores its boot chip, so the jumper is a rescue switch. The seven readings were not sent; they are still useful (which pin is which is now spelled out on that page).
 
 ### Test firmware B2 (the controls send MIDI)
 

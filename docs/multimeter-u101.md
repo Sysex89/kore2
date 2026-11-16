@@ -191,3 +191,28 @@ Readings 2 to 5 should agree: in the first case one pin beeps only to U101 and t
 
 This session stops at what the bus shows. Loading NI's firmware from the backup through the bare chip is the step after it, and needs an addition to the bench first: `tools/kore2_load` and kore2view look for the KORE 2's own IDs, and the bench's safe-mode test finds the chip's device only by the port stock was seen on.
 
+
+## Results of the cap-off session (received 2026-11-16)
+
+What came back: the `lsusb` and `dmesg` output with the cap off and again with it back on, and two photos of U101 and JP2 with the cap on (step 3; `reference/kore2teardown/signal-2026-11-16-10-15-38-374.jpg` and `_002`, untracked). **Not sent:** the seven readings of Part 1, which pin was called A, what the panel did in step 10, and whether a button lit in `kore2view` in step 15.
+
+**Cap off (step 11).** `lsusb` showed `04b4:8613 Cypress Semiconductor Corp. CY7C68013 EZ-USB FX2 USB 2.0 Development Kit` and no `17cc:4712`. `dmesg`:
+```
+usb 2-1.2: new high-speed USB device number 4 using ehci-pci
+usb 2-1.2: New USB device found, idVendor=04b4, idProduct=8613, bcdDevice=a0.01
+usb 2-1.2: New USB device strings: Mfr=0, Product=0, SerialNumber=0
+usbtest 2-1.2:1.0: FX2 device
+usbtest 2-1.2:1.0: high-speed {control bulk-in bulk-out} tests (+alt)
+```
+The same device came up three times (device numbers 4, 5 and 6, at 1196 s, 1210 s and 1284 s), with disconnects 10 s and 2.5 s after the first two; the third stayed until 1490 s, the unplug before the cap went back on. The steps asked for one plug-in, so the extra two are probably the tester replugging [inferred; to ask].
+
+**Cap back on (step 14).** `lsusb` showed `17cc:4712 Native Instruments Kore Controller 2` again; `dmesg` shows `bcdDevice= 0.08`, the strings `Native Instruments` / `Kore controller 2` / `SN-7357mwh0` with its padding spaces, and `snd-usb-caiaq` binding, twice (device numbers 7 and 8). Between them, `received EP1 urb->status = -71` 0.15 s before the disconnect, which is what an unplug looks like to caiaq [inferred]. U101 was untouched by the session: nothing in it writes, and the unit read it as before.
+
+**What it says.**
+- **Pulling JP2's cap hides U101 from the FX2 at power-up.** With the cap off, the chip found no valid boot image and presented its own built-in device, Cypress's `04b4:8613`, with no strings, at high speed: the first row of the table above. With the cap on it boots v8 from U101 as always. [measured]
+- **So JP2 is the hardware rescue switch A7 was looking for**: whatever is in U101, cap off at plug-in gives a device that, by the TRM, takes a `0xA0` load into RAM [the load itself not yet tried on this device].
+- The bare device's `bcdDevice` is `a0.01` [measured], which is what the FX2LP's built-in descriptor reports, as far as is commonly seen [inferred].
+- Linux's `usbtest` driver binds to `04b4:8613` by itself [measured]. It only runs tests when asked, so it does no harm, but a loader on Linux must expect it (a control transfer to EP0 needs no claimed interface; claiming the interface would need it detached) [inferred].
+- **Not settled without the seven readings:** whether the cap sits *in* the SDA line between U101 and the FX2, or carries SDA's pull-up (pulling it would then leave SDA with no pull-up, and the FX2's probe also fails). The rescue works the same either way. It matters for the next step: in the second case the panel PSoCs, on the same I2C bus, would also be unreachable with the cap off, so v8 loaded into RAM through the bare device would run with a dead panel. The readings, or that rehearsal, tell which.
+
+**For the photos.** JP2's two pins sit one above the other in both photos (the label `JP2` under the lower one), and neither is nearer U101. Nothing else is printed next to JP2. If the readings are taken, **A is the upper pin** (towards `L12` and `L3`), **B the lower one** (towards the `JP2` label and the crystal Q1).
