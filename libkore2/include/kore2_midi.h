@@ -136,6 +136,31 @@ int k2m_map_event(const uint8_t ev[4], k2_event *out);
  * sends nothing (a bit with no button, zero steps). */
 int k2m_map_make(const k2_event *in, uint8_t ev[4]);
 
+/* ---- fw-B's display (B4, kore2_map.c, pure) ----
+ *
+ * SysEx on the Controls port: F0 7D 4B 32 <cmd> <args> F7 (midi/common/
+ * screen.h has the protocol). Each builder writes the whole message, F0 to
+ * F7, into out (cap bytes) and returns its length, or -1 if it does not fit
+ * or an argument is out of range. Send it with k2m_pack on cable 0. */
+#define K2M_LCD_PIXELS 0x01
+#define K2M_LCD_TEXT 0x02
+#define K2M_LCD_CLEAR 0x03
+#define K2M_LCD_CONTRAST 0x04
+#define K2M_LCD_LOCAL 0x05 /* the display back to the firmware's own view */
+#define K2M_LCD_LEDS 0x06  /* every LED back to the panel */
+#define K2M_LCD_PAGE_SYSEX 155 /* a whole page: F0 and 4 header bytes, 2 arguments, 147 packed, F7 */
+
+/* n (0..128) pixel columns of page 0..7 from column x 0..127: bit 0 the
+ * page's top row, as kore2.h's LCD frame buffer has them. */
+int k2m_lcd_pixels(int page, int x, const uint8_t *cols, int n, uint8_t *out, size_t cap);
+/* Text in the firmware's 5x7 font at page 0..7, column x (big: 12 columns a
+ * character over two pages, page 0..6). Printable ASCII; the firmware shows
+ * lower case as upper case. */
+int k2m_lcd_text(int page, int x, int big, const char *s, uint8_t *out, size_t cap);
+/* K2M_LCD_CLEAR, K2M_LCD_LOCAL and K2M_LCD_LEDS (arg ignored), or
+ * K2M_LCD_CONTRAST with arg 0..63. */
+int k2m_lcd_cmd(int cmd, int arg, uint8_t *out, size_t cap);
+
 /* ---- the device (kore2_midi.c, libusb) ---- */
 
 typedef struct k2m_dev k2m_dev;

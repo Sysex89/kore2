@@ -32,8 +32,14 @@ COMMON_B2 = $(COMMON_B1) common/i2c.c common/knob.c common/map.c common/panel.c
 COMMON_B3 = $(COMMON_B2) common/leds.c
 # B3 is the first image with an I2C write (i2c.h); B2 links none
 DEFS_B3 = -DFWB_I2C_WRITE
+# B4: the display, with its own split: code to 0x3B80 (14,976 bytes), XDATA
+# 0x3B80..0x3DFF, and the DIN rings (384 bytes) in the FX2LP's separate data
+# RAM at 0xE000 (FWB_SCRATCH, din.c)
+COMMON_B4 = $(COMMON_B3) common/lcd.c common/screen.c
+DEFS_B4 = -DFWB_I2C_WRITE -DFWB_SCREEN -DFWB_SCRATCH
+SDFLAGS_B4 = -mmcs51 --model-small --code-loc 0x0000 --code-size 0x3B80 --xram-loc 0x3B80 --xram-size 0x0280 --iram-size 256
 COMMON_H = $(wildcard common/*.h)
-MILESTONES = b0 b1 b2 b3
+MILESTONES = b0 b1 b2 b3 b4
 
 all: $(patsubst %,build/%.ihx,$(MILESTONES))
 
@@ -43,7 +49,7 @@ build:
 # One image per milestone: build/<m>.ihx from <m>/<m>.c and COMMON_<M>, with
 # bcdDevice 0xB000 + its number (common/desc.h).
 define image
-$(1)_FLAGS = $$(SDFLAGS) -DFWB_BCD=0xB00$(2) $$(DEFS_$(3))
+$(1)_FLAGS = $$(or $$(SDFLAGS_$(3)),$$(SDFLAGS)) -DFWB_BCD=0xB00$(2) $$(DEFS_$(3))
 $(1)_REL = build/$(1)/$(1).rel $$(patsubst common/%.c,build/$(1)/%.rel,$$(COMMON_$(3)))
 build/$(1):
 	mkdir -p $$@
@@ -60,6 +66,7 @@ $(eval $(call image,b0,0,B0))
 $(eval $(call image,b1,1,B1))
 $(eval $(call image,b2,2,B2))
 $(eval $(call image,b3,3,B3))
+$(eval $(call image,b4,4,B4))
 
 # Host tests: the C under gcc against a mock register file (FX2_HOST_TEST).
 build/test_usb: tests/test_usb.c common/usb.c common/desc.c $(COMMON_H) | build
@@ -87,22 +94,30 @@ TEST_LEDS_C = tests/test_leds.c b3/b3.c common/leds.c $(filter-out tests/test_pa
 build/test_leds: $(TEST_LEDS_C) $(TEST_PANEL_K2) tests/model.h tests/psoc.h $(COMMON_H) $(K2)/include/kore2_midi.h | build
 	$(CC) $(CFLAGS) -DFX2_HOST_TEST -DFWB_I2C_WRITE -Icommon -I$(K2)/include -o $@ $(TEST_LEDS_C) $(TEST_PANEL_K2) -lm
 
-test: build/test_usb build/test_umidi build/test_din build/test_knob build/test_panel build/test_leds
+# The display with b4/b4.c's pass, a model of the LCD controller, and the
+# LEDs and panel as above.
+TEST_SCREEN_C = tests/test_screen.c b4/b4.c common/screen.c common/lcd.c $(filter-out tests/test_leds.c b3/b3.c,$(TEST_LEDS_C))
+build/test_screen: $(TEST_SCREEN_C) $(TEST_PANEL_K2) tests/model.h tests/psoc.h $(COMMON_H) $(K2)/include/kore2_midi.h | build
+	$(CC) $(CFLAGS) -DFX2_HOST_TEST -DFWB_I2C_WRITE -DFWB_SCREEN -Icommon -I$(K2)/include -o $@ $(TEST_SCREEN_C) $(TEST_PANEL_K2) -lm
+
+test: build/test_usb build/test_umidi build/test_din build/test_knob build/test_panel build/test_leds build/test_screen
 	./build/test_usb
 	./build/test_umidi
 	./build/test_din
 	./build/test_knob ../captures
 	./build/test_panel ../captures
 	./build/test_leds
+	./build/test_screen
 
 # The real image in SDCC's 8051 simulator (needs s51 from the sdcc package).
-sim: build/b0.ihx build/b1.ihx build/b2.ihx build/b3.ihx
+sim: build/b0.ihx build/b1.ihx build/b2.ihx build/b3.ihx build/b4.ihx
 	python3 -I tests/sim_b0.py build/b0.ihx build/b0/b0.rst
 	python3 -I tests/sim_b1.py build/b1.ihx build/b1/b1.rst
 	python3 -I tests/sim_b2.py build/b2.ihx build/b2/b2.rst
 	python3 -I tests/sim_b3.py build/b3.ihx build/b3/b3.rst
+	python3 -I tests/sim_b4.py build/b4.ihx build/b4/b4.rst
 
 clean:
-	rm -f build/*.ihx build/test_* build/b0/* build/b1/* build/b2/* build/b3/*
+	rm -f build/*.ihx build/test_* build/b0/* build/b1/* build/b2/* build/b3/* build/b4/*
 
 .PHONY: all test sim clean

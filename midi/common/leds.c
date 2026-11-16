@@ -219,3 +219,15 @@ void leds_poll(void)
         tries[b] = 0;
     }
 }
+
+#ifdef FWB_SCREEN
+void leds_release(void)
+{
+    uint8_t i;
+    for (i = 0; i < 4; i++) {
+        owned[i] = 0;
+        DBGL.owned[i] = 0;
+    }
+    changed = 1;
+}
+#endif

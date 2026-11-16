@@ -18,7 +18,7 @@ Everything known about the device was learned by reading NI's driver installers 
 | `libkore2` | Decodes buttons, knobs, wheel and touch; pedals are passed through raw |
 | `kore2view` | Input mapping confirmed on the real unit; firmware test bench ran M0 on the unit |
 | `fw/` | First test image (M0) runs on the unit; M1 (USB enumeration) passes on the unit too; M2 (EP1 commands) passes on the unit, and the Linux driver accepts it; M3 (buttons, knobs, wheel, pedals) passes on the unit too: our firmware reads the panel and reports it as stock does; M4 (the panel lights and NI's startup sweep) passes on the unit too, and every light sits where the tables say; M5 (the display, with our firmware's own animated splash until the computer takes the display over) passes on the unit too; M6 (the MIDI jacks) passes on the unit, MIDI looped through a cable on both firmwares. EE, a tool image that reads the controller's boot EEPROM into RAM so each unit's original firmware can be backed up before anything is ever written, ran on the unit: the backup was read twice, identically, with no errors. SM, a test of the "safe mode" a firmware stored in the controller would need, is built and tested without a unit; it also rehearses a rescue by loading NI's firmware from that backup. The rescue itself passed on the unit: with the jumper JP2's cap off the controller starts as the bare USB chip, the app loads NI's firmware from the backup into it, and the controller works, panel included |
-| `midi/` | fw-B, a new firmware that makes the controller a standard USB-MIDI device, needing no NI driver: B0 (it enumerates as USB-MIDI and echoes what it receives) passed on the unit; B1 (the 5-pin MIDI jacks as a second port) passed on the unit too, and again on the app's test bench, which read the firmware's own counters: a 2 KB SysEx went out of MIDI OUT and came back in through MIDI IN with no byte lost; B2 (every button, knob, the wheel and the pedal jacks send MIDI controllers) and B3 (the panel's lights: each button lights while held, and a music program can set every light through MIDI) are built and tested without a unit, and the tester's runs are next |
+| `midi/` | fw-B, a new firmware that makes the controller a standard USB-MIDI device, needing no NI driver: B0 (it enumerates as USB-MIDI and echoes what it receives) passed on the unit; B1 (the 5-pin MIDI jacks as a second port) passed on the unit too, and again on the app's test bench, which read the firmware's own counters: a 2 KB SysEx went out of MIDI OUT and came back in through MIDI IN with no byte lost; B2 (every button, knob, the wheel and the pedal jacks send MIDI controllers) B3 (the panel's lights: each button lights while held, and a music program can set every light through MIDI) and B4 (the display: it names the last control you moved, and a music program can draw on it through MIDI) are built and tested without a unit, and the tester's runs are next |
 
 **Safety.** The controller boots from a small EEPROM, and its panel runs on five PSoC chips. Nothing in this project writes either of them. Test firmware goes into the USB chip's RAM only, so **unplugging the controller always brings the original firmware back**.
 
@@ -109,6 +109,22 @@ SM tests an idea for later: a "safe mode" that would let a controller be rescued
 Separate from the tests above, and done with the controller unplugged: 17 resistance readings on the small boot chip and the jumper next to it. They tell us whether that chip can be written at all and what the jumper is for. The steps, the pin drawing and the table to fill in are in [`docs/multimeter-u101.md`](docs/multimeter-u101.md). The jumper stays on.
 
 That first sheet came back: the boot chip is not write-protected by the board, and the jumper is on one of the boot chip's two signal lines. The second, shorter session is at the end of the same page ("JP2 with the cap off"): seven readings with the cap off, one plug-in with the cap still off to see how the controller starts, and the cap back on. It came back on 2026-11-16: with the cap off the controller starts as the bare USB chip (`04b4:8613`) and ignores its boot chip, so the jumper is a rescue switch. The seven readings were not sent; they are still useful (which pin is which is now spelled out on that page).
+
+### Test firmware B4 (the display)
+
+B4 is B3 plus the display. After start-up the display says `KORE 2`; then it names the last control you moved, the MIDI message it sent and its value. A music program can also draw on it. Run B3 first if you have not yet. Close any music program that uses MIDI first.
+
+1. Plug the MIDI cable from the controller's **MIDI OUT** to its own **MIDI IN**, as for B3.
+2. Pull, then `make -C kore2view && make -C midi`, run `sudo ./kore2view --detach`, pick `b4.ihx` in the dropdown and click LOAD twice.
+3. Watch the panel as it starts: the lights' sweep, then the display: say whether it shows `KORE 2` and `USB MIDI FW-B B4`, and whether the text is sharp or too faint or too dark.
+4. **Hands off** while the top line says so, then the **light walk** as for B3.
+5. The top line asks three questions in turn; answer each with **PLAY** (yes) or **STOP** (no):
+   - did every light match the picture during the walk;
+   - does the display show the same picture as the app's screen (a frame, four corner squares, a circle, an arrow);
+   - press **S1** and let go: does the display now show `S1` in big letters.
+6. When the top line asks, press a button, touch a knob, turn it, and turn the wheel. Then try every control and watch the display: it should name each one (`KNOB 3`, `PLAY`, `WHEEL`, `PEDAL 1`...) with its CC and value. Write down anything it gets wrong.
+7. Unplug, wait 5 seconds, plug back in, press a button, and wait for the last line to read **PASS**.
+8. Click **SAVE LOG** and send the file, a screenshot, a photo of the display if you can, and your notes from steps 3 and 6.
 
 ### Test firmware B3 (the lights)
 

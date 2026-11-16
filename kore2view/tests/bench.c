@@ -50,6 +50,37 @@
 #define IO_PLAY 14
 #define IO_STOP 15
 #define IO_ANY 2 /* a button that is neither, for the controls and stock's press */
+#define IO_S1 19
+
+#if defined(FWB) && FWB >= 4
+extern const uint8_t screen_font[65][5]; /* midi/common/screen.c's, in the fake's clone */
+/* 1 if the big text at column 0 of pages p and p + 1 of a frame (page
+ * layout, 128 bytes a page) reads s, spaces included. */
+static int big_text_is(const uint8_t *fb, int p, const char *s)
+{
+    for (int i = 0; s[i]; i++) {
+        const uint8_t *g = screen_font[(s[i] < ' ' || s[i] > '`') ? '?' - ' ' : s[i] - ' '];
+        for (int k = 0; k < 5; k++) {
+            uint8_t top = 0, bot = 0;
+            for (int b = 0; b < 4; b++) {
+                top |= (uint8_t)(((g[k] >> b) & 1) * (3 << (2 * b)));
+                bot |= (uint8_t)(((g[k] >> (b + 4)) & 1) * (3 << (2 * b)));
+            }
+            int x = 12 * i + 2 * k;
+            if (fb[p * 128 + x] != top || fb[p * 128 + x + 1] != top || fb[(p + 1) * 128 + x] != bot ||
+                fb[(p + 1) * 128 + x + 1] != bot)
+                return 0;
+        }
+    }
+    return 1;
+}
+#else
+static int big_text_is(const uint8_t *fb, int p, const char *s)
+{
+    (void)fb, (void)p, (void)s;
+    return 0;
+}
+#endif
 #define RUN_MS (8 * 60 * 1000)
 
 /* ---- presses spread over frames, so the live view sees them down ---- */
@@ -194,6 +225,18 @@ static void person_step(person *p, const fw_status *st, source *src)
             press(0, yes && !p->stop ? IO_PLAY : IO_STOP);
             p->step = 1;
         }
+    } else if (!strncmp(p->prompt, "Press S1 and let go", 19)) {
+        /* B4: S1, then the display read back with the firmware's own font */
+        if (p->step == 0 && age >= 300) {
+            press(0, IO_S1);
+            p->step = 1;
+        } else if (p->step == 1 && age >= 1500) {
+            int on = fdev_lcd(lcd), s1 = big_text_is(lcd, 0, "S1  ");
+            say(p, "the view: %s (display %s, %s)", on && s1 && !p->stop ? "PLAY" : "STOP", on ? "on" : "OFF",
+                s1 ? "S1 in big letters" : "no S1");
+            press(0, on && s1 && !p->stop ? IO_PLAY : IO_STOP);
+            p->step = 2;
+        }
     } else if (!strncmp(p->prompt, "Hands off the KORE 2", 20)) {
         /* B2 listens to the Controls port; the live view is held, so nothing here shows the press */
         if (p->fidget && p->step == 0 && age >= 800) {
@@ -269,7 +312,7 @@ static int expected(const char *name, int cable, int stop, int no_driver, int no
     if (!cable && (!strcmp(name, "MIDI loop: OUT -> IN") || !strncmp(name, "Port 2 loop", 11)))
         return CK_SKIP;
     if (stop && (!strcmp(name, "LEDs: panel = screen") || !strcmp(name, "Display: splash") ||
-                 !strcmp(name, "Display: host picture")))
+                 !strcmp(name, "Display: host picture") || !strcmp(name, "Display: last control")))
         return CK_FAIL;
     return CK_PASS;
 }

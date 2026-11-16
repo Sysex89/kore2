@@ -1,6 +1,7 @@
 /* fw-B's map between the panel's controls and MIDI messages (kore2_midi.h).
  * Pure. The firmware's copy is midi/common/map.c. */
 #include "kore2_midi.h"
+#include <string.h>
 
 #define N K2M_CC_NONE
 /* IO bit:                                0    1    2    3    4    5    6   7 */
@@ -134,4 +135,69 @@ int k2m_map_make(const k2_event *in, uint8_t ev[4])
     ev[2] = (uint8_t)d1;
     ev[3] = (uint8_t)d2;
     return 1;
+}
+
+/* ---- fw-B's display (B4) ---- */
+
+static int lcd_head(int cmd, uint8_t *out, size_t cap)
+{
+    if (cap < 6)
+        return -1;
+    out[0] = 0xF0;
+    out[1] = 0x7D;
+    out[2] = 0x4B;
+    out[3] = 0x32;
+    out[4] = (uint8_t)cmd;
+    return 5;
+}
+
+int k2m_lcd_pixels(int page, int x, const uint8_t *cols, int n, uint8_t *out, size_t cap)
+{
+    if (page < 0 || page > 7 || x < 0 || x > 127 || n < 0 || n > 128)
+        return -1;
+    size_t need = 5 + 2 + (size_t)n + ((size_t)n + 6) / 7 + 1;
+    if (cap < need || lcd_head(K2M_LCD_PIXELS, out, cap) < 0)
+        return -1;
+    size_t k = 5;
+    out[k++] = (uint8_t)page;
+    out[k++] = (uint8_t)x;
+    for (int i = 0; i < n; i += 7) { /* 7 into 8: a byte of top bits, then up to 7 low parts */
+        int g = n - i < 7 ? n - i : 7;
+        uint8_t msbs = 0;
+        for (int j = 0; j < g; j++)
+            msbs |= (uint8_t)((cols[i + j] >> 7) << j);
+        out[k++] = msbs;
+        for (int j = 0; j < g; j++)
+            out[k++] = cols[i + j] & 0x7F;
+    }
+    out[k++] = 0xF7;
+    return (int)k;
+}
+
+int k2m_lcd_text(int page, int x, int big, const char *s, uint8_t *out, size_t cap)
+{
+    size_t n = strlen(s);
+    if (page < 0 || page > (big ? 6 : 7) || x < 0 || x > 127 || cap < 5 + 3 + n + 1 || lcd_head(K2M_LCD_TEXT, out, cap) < 0)
+        return -1;
+    size_t k = 5;
+    out[k++] = (uint8_t)page;
+    out[k++] = (uint8_t)x;
+    out[k++] = big ? 1 : 0;
+    for (size_t i = 0; i < n; i++)
+        out[k++] = (uint8_t)s[i] & 0x7F;
+    out[k++] = 0xF7;
+    return (int)k;
+}
+
+int k2m_lcd_cmd(int cmd, int arg, uint8_t *out, size_t cap)
+{
+    int contrast = cmd == K2M_LCD_CONTRAST;
+    if ((cmd != K2M_LCD_CLEAR && cmd != K2M_LCD_LOCAL && cmd != K2M_LCD_LEDS && !contrast) || (contrast && (arg < 0 || arg > 63)) ||
+        cap < (size_t)(contrast ? 7 : 6) || lcd_head(cmd, out, cap) < 0)
+        return -1;
+    size_t k = 5;
+    if (contrast)
+        out[k++] = (uint8_t)arg;
+    out[k++] = 0xF7;
+    return (int)k;
 }

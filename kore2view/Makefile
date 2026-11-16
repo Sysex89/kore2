@@ -149,7 +149,11 @@ FWB_SRC_2  := $(FWB_SRC_0) $(MIDC)/din.c $(MIDC)/panel.c $(MIDC)/knob.c $(MIDC)/
 # B3: B2's, the LEDs and its own pass; its I2C writes go to fake_dev.c's i2c_write too.
 FWB_SRC_3  := $(FWB_SRC_0) $(MIDC)/din.c $(MIDC)/panel.c $(MIDC)/knob.c $(MIDC)/map.c $(MIDC)/leds.c ../midi/b3/b3.c
 FWB_DEFS_3 := -DFWB_I2C_WRITE
-BENCH_BS   := 0 1 2 3
+# B4: B3's, the LCD's bus and the display, and its own pass; the bus goes to fake_dev.c's LCD model.
+FWB_SRC_4  := $(FWB_SRC_0) $(MIDC)/din.c $(MIDC)/panel.c $(MIDC)/knob.c $(MIDC)/map.c $(MIDC)/leds.c $(MIDC)/lcd.c \
+	$(MIDC)/screen.c ../midi/b4/b4.c
+FWB_DEFS_4 := -DFWB_I2C_WRITE -DFWB_SCREEN
+BENCH_BS   := 0 1 2 3 4
 
 define BENCHB_template
 build/fake/cloneB$(1).o: $$(FWB_SRC_$(1)) $(MIDC_H)
@@ -185,6 +189,11 @@ bench-b3-stop: build/bench_b3
 	@./build/bench_b3 --stop --log build/bench-b3-stop.log > build/bench-b3-stop.out 2>&1; rc=$$?; \
 		sed -n '/^checks:/,$$p' build/bench-b3-stop.out; exit $$rc
 
+# B4 with a person who answers STOP: the LED walk's and the display's two checks must fail.
+bench-b4-stop: build/bench_b4
+	@./build/bench_b4 --stop --log build/bench-b4-stop.log > build/bench-b4-stop.out 2>&1; rc=$$?; \
+		sed -n '/^checks:/,$$p' build/bench-b4-stop.out; exit $$rc
+
 # B1 without the cable from MIDI OUT to MIDI IN: port 2's loop must be skipped.
 bench-b1-nocable: build/bench_b1
 	@./build/bench_b1 --no-cable --log build/bench-b1-nocable.log > build/bench-b1-nocable.out 2>&1; rc=$$?; \
@@ -212,7 +221,7 @@ fw-images: FORCE
 # Every run; a minute or two of real time each, so run them side by side: make -j8 bench
 bench: fw-images midi-images
 	$(MAKE) $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable bench-ee \
-		$(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b2-nocable bench-b2-fidget bench-b3-stop bench-b0-nodriver bench-sm bench-sm-cypress \
+		$(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b2-nocable bench-b2-fidget bench-b3-stop bench-b4-stop bench-b0-nodriver bench-sm bench-sm-cypress \
 		bench-sm-nobackup bench-rescue bench-rescue-buscap bench-rescue-nobackup
 
 clean:
@@ -222,5 +231,5 @@ clean:
 		build/fake/*.o build/fake/stock/* build/fake/clone*/*
 
 .PHONY: all clean FORCE bench fw-images midi-images $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable \
-	bench-ee $(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b2-nocable bench-b2-fidget bench-b3-stop bench-b0-nodriver bench-sm bench-sm-cypress \
+	bench-ee $(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b2-nocable bench-b2-fidget bench-b3-stop bench-b4-stop bench-b0-nodriver bench-sm bench-sm-cypress \
 	bench-sm-nobackup bench-rescue bench-rescue-buscap bench-rescue-nobackup

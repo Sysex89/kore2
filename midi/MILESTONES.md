@@ -20,7 +20,7 @@ Copied so far:
 - B2, from `19e6921`: `fw/common/i2c.c`'s read (`common/i2c.c`, with every wait bounded) and `fw/common/inputs.c`'s interrupt handlers, port setup and block reads (in `common/panel.c`). The knob decode (`common/knob.c`) is a fixed-point port of libkore2's `kore2_knob.c` at the same commit.
 - B3, from `19e6921`: `fw/common/i2c.c`'s write (`i2c_write`, bounded the same way, behind `FWB_I2C_WRITE` so that B2 links no write) and `fw/common/outputs.c`'s LED writer, power-up touch config and startup animation (in `common/leds.c`).
 
-B4 copies the LCD and drawing code when it needs it.
+- B4, from `b3ddb74`: `fw/common/lcd.c`'s reset and byte write (`common/lcd.c`), the 5x7 font and the bit-doubling table of `fw/common/gfx.c`, and the init bytes, waits and column offset of `fw/common/splash.c` (all in `common/screen.c`). The splash and the rest of the drawing kit are not copied.
 
 ## What stays as in fw-A
 
@@ -49,8 +49,11 @@ B4 copies the LCD and drawing code when it needs it.
 | B2, as built 2026-11-11 (notes) | 9,724 B | 711 B |
 | B2, buttons as CCs (2026-11-16) | 9,748 B | 711 B |
 | B3 | 11,266 B (ends at `0x2C1C`) | 803 B |
+| B4 | 14,836 B (ends at `0x3A0E` of `0x3B80`) | 501 B, and the DIN rings' 384 B at `0xE000` |
 
-B2 is larger than the 3 KB guessed above: the panel code is 3.0 KB and the knob decode 1.8 KB, mostly SDCC's code for state kept in XDATA, plus its 32-bit multiply. The Makefile's split gives code 12 KB (`0x0000..0x2FFF`). B3 fitted without moving it and leaves 1,000 bytes; XDATA has 2.7 KB spare that the split can hand over. B4 needs that, and a pass over `panel.c` for size.
+B2 is larger than the 3 KB guessed above: the panel code is 3.0 KB and the knob decode 1.8 KB, mostly SDCC's code for state kept in XDATA, plus its 32-bit multiply. The Makefile's split gives code 12 KB (`0x0000..0x2FFF`). B3 fitted without moving it and leaves 1,000 bytes.
+
+**B4 has its own split** (`SDFLAGS_B4`): code to `0x3B80` (14,976 bytes), XDATA `0x3B80..0x3DFF`, the debug block from `0x3E00` as always. That alone was not enough (the first link was 540 bytes over at a 14 KB split), so **B4 puts the DIN rings (384 bytes) in the FX2LP's separate 512 bytes of data RAM at `0xE000..0xE1FF`** (`FWB_SCRATCH`, `common/din.c`), which is not part of the 16 KB [the FX2LP's memory map; no image used that RAM on the unit before B4, so B4's DIN loop on the bench is its first test]. **fw-A's splash is dropped** (the owner, 2026-11-16: "we can delete the fancy graphics if necessary"): with its drawing kit it was 7.7 KB, and B3 alone is 11.3 KB. B4 leaves 370 bytes of code.
 
 ## Milestones
 
@@ -208,9 +211,38 @@ The fake-device harness (`make -C kore2view bench`) grows the same way: fw-B's `
 - **Done when** the thirteen checks pass on the unit and the tester reports each held button and touched knob lighting its own LED, and the backlight and the wheel's LED on after the sweep.
 - **What only the unit can say.** Whether LED writes in the passes between the panel's reads cost those reads anything with knobs turning while the host sets LEDs (stock's own sweep writes both banks every pass, so the PSoCs take writes that often); whether a touched ring lighting at once is pleasant or the touch sensors flicker it; and the write counters under fw-B.
 
-### B4: the LCD (planned)
+### B4: the display (built and tested offline 2026-11-16, not yet on the unit)
 
-Copy the LCD and drawing code (M5). A SysEx to write the display (manufacturer `7D` during development), with 8-bit pixel bytes packed into 7-bit data. Until the host writes it, the display shows the last control moved and its value. The splash is decided here, from the code budget.
+- **Scope.** B3, plus the 128x64 LCD on the FX2's own pins (no PSoC, no I2C). No frame buffer: every byte goes straight to the controller, which keeps the picture. The splash is not copied (Code budget).
+- **At the start**, as M5 did on the unit: the LCD's reset pulse (v8 `0x0E70`), then NI's init `E2 A1 C8 A2 2C`, 100 ms, `2E`, 100 ms, `2F 27 81 2D A6 88 EF` (contrast 45), the RAM cleared a page a pass (all 132 columns), then display on (`AF`); the waits are four overflows of timer 0 each (at least 98 ms). Visible column x is the controller's x + 4 (NI's blit). The backlight is B3's LED 30.
+- **The firmware's own view**, until the host writes the display: the last control the panel sent. Pages 0-1 its name in big letters (`KNOB 3`, `PLAY`, `S1`, `WHEEL`, `PEDAL 1`), page 3 the CC and what kind (`CC 18 TURN`, `CC 26 TOUCH`), pages 4-5 the value in big letters (the steps of a turn, `+5` or `-63`; `ON`/`OFF` for a button or a touch; 0..127 for a jack), page 7 a bar for the jacks only. Before the first control: `KORE 2` and `USB MIDI  FW-B B4`. One page is redrawn a main-loop pass, and only a page whose text changed. It shows what was sent, not a position: a relative knob has no value the firmware could know.
+- **The host's SysEx** on the Controls port, `F0 7D 4B 32 <cmd> <args> F7` (7D: MIDI's non-commercial ID; `4B 32` "K2" marks it as fw-B's; `common/screen.h` has the full text):
+
+  | cmd | arguments | does |
+  |---|---|---|
+  | `01` | page, x, data | pixel columns from x, 8-bit bytes packed 7 into 8 (a byte of top bits, then up to 7 low parts); a page is 147 packed bytes |
+  | `02` | page, x, flags, text | text in the firmware's 5x7 font; flags bit 0 big (12 columns, two pages) |
+  | `03` | | clear the display |
+  | `04` | 0..63 | contrast |
+  | `05` | | the display back to the firmware's view |
+  | `06` | | every LED back to the panel (B3 had no way back short of a restart) |
+
+  `01`, `02` and `03` take the display until `05` or a restart; `01` and `02` draw as their bytes arrive, `03`..`06` act at their F7, so a message cut short does nothing. Unknown commands, arguments out of range, foreign and cut SysExes are counted and dropped. While the init runs (about 0.3 s), SysEx waits in EP2. Claude's choices, all easy to change: the header, the command numbers, the 7-in-8 packing (the usual one for MIDI), the text command, and the view's layout. libkore2 0.12.0 builds the messages (`k2m_lcd_pixels`, `k2m_lcd_text`, `k2m_lcd_cmd`).
+- **Code:** `common/lcd.c` (fw-A's, plus `LCD_PUT`, the data write inlined: a call per byte made a page three times as slow), `common/screen.c`, `b4/b4.c`; `panel.c` calls `screen_sent` for each event it queues and `leds.c` gains `leds_release`, both behind `FWB_SCREEN`, so **B0..B3's images are unchanged** (same md5s as at `2393000`).
+- **Debug block layout 5**: layout 4's 0x100 bytes, then the display's part to 0x120 (`common/screen.h`): fw-B's SysExes and their bytes, foreign, bad and cut ones, ready and who has the display, data bytes on the bus, pages of the view drawn and the longest, each command's count, the contrast, the last control shown, and the init's length in overflows.
+- **Offline tests [done].**
+  - `make -C midi test` adds `tests/test_screen.c` (214 checks), which links `b4/b4.c` and models the LCD controller as kore2view's fake does: the init bytes in order with both waits, SysEx held back until it ends, display on only after the RAM is cleared; the idle view, Play, S1, a touch, the wheel, a jack's value and bar, a knob's steps, read back off the model's RAM with the font; only changed pages redrawn; small and big text, text and pixels cut at the edge, a page of pixels with every top bit, all eight pages sent through libkore2's builder, contrast, clear, the view given back and redrawn whole, the LEDs given back; foreign, unknown, out-of-range, short and cut messages. Each of three deliberate breaks fails it (the column offset, the packing's bit order, the view drawing under the host).
+  - `make -C libkore2 test`: `tests/test_map.c` (274) adds the builders.
+  - `make -C midi sim` adds `tests/sim_b4.py`, the real image in ucsim: the rings at `0xE000` and `0xE100` and the split; the init on the real timer 0 (10 overflows, about 330 ms on the unit); the RAM cleared (1,056 bytes); a clear sent during the init done after it; text and a page of pixels through real USB-MIDI packets, contrast, a foreign SysEx, the view given back; a control on the view. **Times, on the unit's clock:** a page of the view takes at most about 1.5 ms of 8051 time; the longest pass seen while it draws, 3.1 ms; the pass that takes 32 events of a pixel page, 5.2 ms (each byte unpacked and sent on).
+  - `make -C kore2view -j8 bench`: `bench-b4` and `bench-b4-stop`.
+- **On the bench (kore2view), fifteen checks.** B3's, the peek's grown, and two more questions:
+  - **Peek: K2B4, LEDs, display** adds: the init done after 7 to 12 overflows, the RAM cleared and the view drawn, no SysEx counted (the bench sends none before the peek).
+  - **LEDs: panel = screen**, the walk as in B3, now asked after the restart through the live view, as M5 asks.
+  - **Display: host picture.** M5's test card (frame, corner squares, circle, arrow) sent as eight `01` messages, one a page, while the screen shows it: PLAY if the display matches.
+  - **Display: last control.** The display given back (`05`); the person presses S1: PLAY if the display shows S1 in big letters. The fake's person reads it back with the firmware's font.
+  - **Controls send MIDI** and the replug as before.
+- **Done when** the fifteen checks pass on the unit, and the tester reports the view following every control.
+- **What only the unit can say.** Whether the RAM at `0xE000` is there (B4's DIN loop on the bench is its first use: if the long SysEx comes back wrong only under B4, it is not); whether the inlined data write is too fast for the LCD controller (the same three bus steps as stock's and M5's write, back to back; a garbled picture would say so); whether 45 is a good contrast on this panel.
 
 ### B5: loading (planned)
 

@@ -7,14 +7,20 @@ This tree is separate from `fw/` (fw-A, the stock-compatible clone). It started 
 ## Build and test
 
 ```
-make -C midi          # build/b0.ihx .. build/b3.ihx (needs sdcc)
+make -C midi          # build/b0.ihx .. build/b4.ihx (needs sdcc)
 make -C midi test     # host tests under gcc (the knob and panel tests read ../captures and link libkore2's sources)
-make -C midi sim      # the real images in ucsim (s51, from the sdcc package); B2's and B3's runs take some minutes
+make -C midi sim      # the real images in ucsim (s51, from the sdcc package); B2's to B4's runs take some minutes
 ```
 
 ## On the bench (kore2view), from 2026-11-10
 
-`kore2view` lists `midi/build/*.ihx` in its firmware dropdown and runs each image's checks, as it does for fw-A: `sudo kore2view/kore2view --detach`, pick `b0.ihx` .. `b3.ihx`, LOAD twice, wait about 15 s, replug, press a button, SAVE LOG. For B1 on, plug the cable from MIDI OUT to MIDI IN first. The checks and what they send are in `kore2view/README.md` ("Firmware bench"); the log decodes the debug block with every counter named. `b1.ihx` passed on the unit this way on 2026-11-11 (MILESTONES.md, "The bench for fw-B"). The hand-run commands below are the earlier way, kept because they also show the OS's own MIDI ports (`amidi -l`) at work.
+`kore2view` lists `midi/build/*.ihx` in its firmware dropdown and runs each image's checks, as it does for fw-A: `sudo kore2view/kore2view --detach`, pick `b0.ihx` .. `b4.ihx`, LOAD twice, wait about 15 s, replug, press a button, SAVE LOG. For B1 on, plug the cable from MIDI OUT to MIDI IN first. The checks and what they send are in `kore2view/README.md` ("Firmware bench"); the log decodes the debug block with every counter named. `b1.ihx` passed on the unit this way on 2026-11-11 (MILESTONES.md, "The bench for fw-B"). The hand-run commands below are the earlier way, kept because they also show the OS's own MIDI ports (`amidi -l`) at work.
+
+## B4: the display
+
+B4 is B3 plus the LCD. After NI's init it shows `KORE 2`, then the last control sent: its name, its CC and its value. The host takes the display with SysEx on the Controls port, `F0 7D 4B 32 <cmd> ... F7`: `01` pixels (packed 7 into 8), `02` text in the firmware's font, `03` clear, `04` contrast, `05` back to the firmware's view, `06` every LED back to the panel. `common/screen.h` has the protocol, MILESTONES.md (B4) the rest; libkore2 builds the messages (`k2m_lcd_*`).
+
+By hand, after `sudo tools/kore2_load load midi/build/b4.ihx --yes-load-ram`: `amidi -p $CTL -S "F0 7D 4B 32 02 03 00 01 48 49 F7"` writes `HI` in big letters on pages 3-4, `amidi -p $CTL -S "F0 7D 4B 32 03 F7"` clears the display, `amidi -p $CTL -S "F0 7D 4B 32 05 F7"` gives it back.
 
 ## B3: the LEDs
 

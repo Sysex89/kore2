@@ -18,7 +18,8 @@
  *     the knob is touched; the wheel's LED (25) and the backlight (30) lit;
  *   - once the host has sent the CC that LED's control sends (map.h,
  *     map_led_cc), the host's value, value / 2 as brightness 0..63, from then
- *     until the firmware restarts. The backlight's CC is MAP_CC_BACKLIGHT.
+ *     until the firmware restarts (or, from B4 on, until the host's SysEx
+ *     06 gives them all back). The backlight's CC is MAP_CC_BACKLIGHT.
  * The host takes the LEDs one at a time, so a host that drives only the
  * transport leaves the rest showing the panel. Only CCs on channel 1 of the
  * Controls port count; any other event there is counted and dropped.
@@ -83,5 +84,8 @@ uint8_t leds_host(void);
 /* Once per main-loop pass, after panel_poll(): an animation step, or what
  * changed since the last pass, at most one bank written. */
 void leds_poll(void);
+
+/* B4: every LED back to the panel (the host's SysEx 06, screen.h). */
+void leds_release(void);
 
 #endif

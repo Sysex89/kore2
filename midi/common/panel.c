@@ -12,6 +12,9 @@
 #include "map.h"
 #include "umidi.h"
 #include "usb.h"
+#ifdef FWB_SCREEN
+#include "screen.h"
+#endif
 
 #define I2C_ERP_RD 0x47    /* 0x23 << 1 | 1 */
 #define I2C_IO_RD 0x49     /* 0x24 */
@@ -226,7 +229,14 @@ static void releases(void)
 
 static uint8_t put(uint8_t status, uint8_t d1, uint8_t d2)
 {
+#ifdef FWB_SCREEN
+    if (!umidi_put((uint8_t)((CABLE_CONTROLS << 4) | (status >> 4)), (uint8_t)(status | MAP_CHANNEL), d1, d2))
+        return 0;
+    screen_sent(d1, d2); /* B4: the display shows the last control sent */
+    return 1;
+#else
     return umidi_put((uint8_t)((CABLE_CONTROLS << 4) | (status >> 4)), (uint8_t)(status | MAP_CHANNEL), d1, d2);
+#endif
 }
 
 /* Queues what differs from what the host was told, in the order buttons,

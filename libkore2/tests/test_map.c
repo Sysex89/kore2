@@ -115,6 +115,32 @@ int main(void)
     CHECK(k2m_led_make(10, 32, ev) && ev[2] == 16 && ev[3] == 64 && !k2m_led_make(32, 1, ev), "knob 1's ring at 32; LED 32");
     for (int v = 0; v <= 63; v++) /* the firmware takes value / 2 */
         CHECK(k2m_led_make(0, v, ev) && ev[3] >> 1 == v, "brightness %d made %d", v, ev[3]);
+    /* B4's display SysEx */
+    uint8_t sx[200], cols[128];
+    for (int i = 0; i < 128; i++)
+        cols[i] = (uint8_t)(i * 37 + 11);
+    int len = k2m_lcd_pixels(3, 0, cols, 128, sx, sizeof sx);
+    CHECK(len == K2M_LCD_PAGE_SYSEX && sx[0] == 0xF0 && sx[1] == 0x7D && sx[2] == 0x4B && sx[3] == 0x32 && sx[4] == 1 && sx[5] == 3 &&
+              sx[6] == 0 && sx[len - 1] == 0xF7,
+          "a page: %d bytes", len);
+    int bad7 = 0, k = 7, back = 0;
+    for (int i = 0; i < len - 1; i++)
+        bad7 += i > 0 && sx[i] > 0x7F;
+    for (int i = 0; i < 128; i += 7) { /* unpack, as the firmware does */
+        uint8_t msbs = sx[k++];
+        for (int j = 0; j < 7 && i + j < 128; j++)
+            back += (uint8_t)(sx[k++] | ((msbs >> j) & 1) << 7) == cols[i + j];
+    }
+    CHECK(!bad7 && back == 128, "a page: %d data bytes over 7 bits, %d of 128 back", bad7, back);
+    CHECK(k2m_lcd_pixels(8, 0, cols, 1, sx, sizeof sx) < 0 && k2m_lcd_pixels(0, 128, cols, 1, sx, sizeof sx) < 0 &&
+              k2m_lcd_pixels(0, 0, cols, 128, sx, 100) < 0,
+          "pixels out of range or too long for the buffer");
+    len = k2m_lcd_text(2, 6, 1, "Hi", sx, sizeof sx);
+    CHECK(len == 11 && sx[4] == 2 && sx[5] == 2 && sx[6] == 6 && sx[7] == 1 && sx[8] == 'H' && sx[9] == 'i' && sx[10] == 0xF7, "text: %d", len);
+    CHECK(k2m_lcd_text(7, 0, 1, "X", sx, sizeof sx) < 0, "big text on the last page");
+    CHECK(k2m_lcd_cmd(K2M_LCD_CONTRAST, 20, sx, sizeof sx) == 7 && sx[4] == 4 && sx[5] == 20 && sx[6] == 0xF7, "contrast");
+    CHECK(k2m_lcd_cmd(K2M_LCD_CONTRAST, 64, sx, sizeof sx) < 0 && k2m_lcd_cmd(9, 0, sx, sizeof sx) < 0, "contrast 64, command 9");
+    CHECK(k2m_lcd_cmd(K2M_LCD_LOCAL, 0, sx, sizeof sx) == 6 && sx[4] == 5 && sx[5] == 0xF7, "back to the view");
     printf("test_map: %d checks, %d failed\n", checks, fails);
     return fails != 0;
 }

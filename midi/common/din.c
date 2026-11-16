@@ -21,8 +21,16 @@
 #include "umidi.h"
 #include "usb.h"
 
+#if defined(FWB_SCRATCH) && !defined(FX2_HOST_TEST)
+/* B4: the rings in the FX2LP's 512 bytes of data RAM at 0xE000..0xE1FF,
+ * which is not part of the 16 KB code RAM, so that the code has room (the
+ * FX2LP's memory map; on the unit not yet used before B4). */
+static __xdata __at(0xE000) uint8_t rx_ring[DIN_RX_RING];
+static __xdata __at(0xE100) uint8_t tx_ring[DIN_TX_RING];
+#else
 static __xdata uint8_t rx_ring[DIN_RX_RING];
 static __xdata uint8_t tx_ring[DIN_TX_RING];
+#endif
 static volatile __data uint8_t rx_w, rx_r, tx_w, tx_r, tx_busy;
 static __xdata uint8_t rx_last[8], tx_last[8];
 

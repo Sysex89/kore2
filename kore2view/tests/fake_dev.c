@@ -33,6 +33,11 @@ void b2_pass(void); /* midi/b2/b2.c's */
 #include "leds.h"
 void b3_pass(void); /* midi/b3/b3.c's */
 #endif
+#if FWB >= 4
+#include "lcd.h"
+#include "screen.h"
+void b4_pass(void); /* midi/b4/b4.c's */
+#endif
 #else
 #include "ep1.h"
 #include "fx2regs.h"
@@ -162,6 +167,10 @@ static void clone_boot(void)
 #if FWB >= 3
     leds_debug_boot();
 #endif
+#if FWB >= 4
+    screen_debug_boot();
+    lcd_init();
+#endif
     usb_renumerate();
     usb_ep_init();
     umidi_init();
@@ -177,11 +186,16 @@ static void clone_boot(void)
 #if FWB >= 3
     leds_init();
 #endif
+#if FWB >= 4
+    screen_init();
+#endif
 }
 
 static void clone_pass(void)
 {
-#if FWB >= 3
+#if FWB >= 4
+    b4_pass();
+#elif FWB >= 3
     b3_pass();
 #elif FWB >= 2
     b2_pass();

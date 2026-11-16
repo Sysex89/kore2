@@ -45,6 +45,8 @@ typedef enum {
                      through the live view, which reads fw-B's MIDI (B2) */
     FW_TEST_B3,   /* midi/b3: as B2, plus an LED walk sent as MIDI and judged by the person, and the LED writes in the
                      peek (B3) */
+    FW_TEST_B4,   /* midi/b4: as B3, plus the display: the init in the peek, a test card sent as fw-B's SysEx, and the
+                     firmware's own view of the last control, both judged by the person (B4) */
     FW_TEST_RESCUE, /* no image of ours: the KORE 2 plugged in with JP2's cap off is the bare FX2 (04b4:8613); NI's
                        firmware from the backup of U101 is loaded into RAM through it, the panel must answer, then the
                        cap goes back on (FIRMWARE_NOTES 10.26, OPEN_QUESTIONS A7) */
