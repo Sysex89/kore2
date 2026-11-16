@@ -218,3 +218,7 @@ The same device came up three times (device numbers 4, 5 and 6, at 1196 s, 1210 
 **Next:** the rescue itself, through the bare chip, in kore2view (top README, "Test: the rescue with JP2's cap off"; notes 10.26). Its panel check also settles the series-or-pull-up question if the seven readings do not come.
 
 **For the photos.** JP2's two pins sit one above the other in both photos (the label `JP2` under the lower one), and neither is nearer U101. Nothing else is printed next to JP2. If the readings are taken, **A is the upper pin** (towards `L12` and `L3`), **B the lower one** (towards the `JP2` label and the crystal Q1).
+
+## Result of the rescue with the cap off (2026-11-16)
+
+The tester ran kore2view's **RESCUE (JP2 cap off)** the same day (`kore2view-log-20261116-162720.txt`; notes 10.27). All seven checks passed: the bare chip took NI's v8 from the backup into RAM, v8 came back as the KORE 2, and **PLAY, pressed alone, was read with the cap off**. So the panel's chips still answer with the cap off: the cap cuts off U101 alone and is not the bus's pull-up, which settles the question above without the seven readings. With the cap back on the controller started from U101 as always.
