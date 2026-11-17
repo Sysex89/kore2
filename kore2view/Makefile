@@ -184,6 +184,12 @@ bench-b2-fidget: build/bench_b2
 	@./build/bench_b2 --fidget --log build/bench-b2-fidget.log > build/bench-b2-fidget.out 2>&1; rc=$$?; \
 		sed -n '/^checks:/,$$p' build/bench-b2-fidget.out; exit $$rc
 
+# The same press 100 ms in, while the bench still waits for an echo of its note: it must be named
+# a control's event, not taken for echo (a knob on the unit, 2026-11-17).
+bench-b2-fidget-early: build/bench_b2
+	@./build/bench_b2 --fidget-early --log build/bench-b2-fidget-early.log > build/bench-b2-fidget-early.out 2>&1; rc=$$?; \
+		sed -n '/^checks:/,$$p' build/bench-b2-fidget-early.out; exit $$rc
+
 # B3 with a person who answers STOP after the LED walk: "LEDs: panel = screen" must fail.
 bench-b3-stop: build/bench_b3
 	@./build/bench_b3 --stop --log build/bench-b3-stop.log > build/bench-b3-stop.out 2>&1; rc=$$?; \
@@ -221,7 +227,7 @@ fw-images: FORCE
 # Every run; a minute or two of real time each, so run them side by side: make -j8 bench
 bench: fw-images midi-images
 	$(MAKE) $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable bench-ee \
-		$(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b2-nocable bench-b2-fidget bench-b3-stop bench-b4-stop bench-b0-nodriver bench-sm bench-sm-cypress \
+		$(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b2-nocable bench-b2-fidget bench-b2-fidget-early bench-b3-stop bench-b4-stop bench-b0-nodriver bench-sm bench-sm-cypress \
 		bench-sm-nobackup bench-rescue bench-rescue-buscap bench-rescue-nobackup
 
 clean:
@@ -231,5 +237,5 @@ clean:
 		build/fake/*.o build/fake/stock/* build/fake/clone*/*
 
 .PHONY: all clean FORCE bench fw-images midi-images $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable \
-	bench-ee $(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b2-nocable bench-b2-fidget bench-b3-stop bench-b4-stop bench-b0-nodriver bench-sm bench-sm-cypress \
+	bench-ee $(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b2-nocable bench-b2-fidget bench-b2-fidget-early bench-b3-stop bench-b4-stop bench-b0-nodriver bench-sm bench-sm-cypress \
 	bench-sm-nobackup bench-rescue bench-rescue-buscap bench-rescue-nobackup

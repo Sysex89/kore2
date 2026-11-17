@@ -14,7 +14,10 @@
  *     --no-driver fw-B only: the OS has no MIDI class driver (that check must fail)
  *     --cypress-ids SM only: the chip's own device shows 04b4:8613, not the EEPROM header's IDs
  *     --no-backup   SM only: no backup file to load from (the rescue checks are skipped)
- *     --fidget    B2 only: the person presses a button while asked to keep off (that check must fail)
+ *     --fidget    B2 only: the person presses a button while asked to keep off (that check must fail,
+ *                 as events with nobody at it)
+ *     --fidget-early  the same, 100 ms into it, while the bench still waits for an echo of its note
+ *                 (as a knob did on the unit, 2026-11-17): still not an echo
  *     --rescue      SM build only: no image; the KORE 2 starts with JP2's cap off as the bare chip, and the
  *                   bench's rescue entry loads v8 from the backup through it; the person puts the cap back at
  *                   the replug (notes 10.26)
@@ -128,7 +131,7 @@ static void press(Uint64 after, int bit)
 
 typedef struct {
     int stop;                 /* answer STOP to everything */
-    int fidget;               /* B2: press a button while asked to keep hands off */
+    int fidget;               /* B2: press a button while asked to keep hands off: 1 at 800 ms, 2 at 100 ms */
     char prompt[120];         /* the one being handled */
     Uint64 since;             /* when it appeared */
     int step;                 /* how far its handling got */
@@ -239,7 +242,7 @@ static void person_step(person *p, const fw_status *st, source *src)
         }
     } else if (!strncmp(p->prompt, "Hands off the KORE 2", 20)) {
         /* B2 listens to the Controls port; the live view is held, so nothing here shows the press */
-        if (p->fidget && p->step == 0 && age >= 800) {
+        if (p->fidget && p->step == 0 && age >= (p->fidget == 2 ? 100 : 800)) {
             say(p, "asked to keep off, and pressing a button all the same");
             press(0, IO_ANY);
             p->step = 1;
@@ -337,6 +340,8 @@ int main(int argc, char **argv)
             no_backup = 1;
         else if (!strcmp(argv[i], "--fidget"))
             p.fidget = 1;
+        else if (!strcmp(argv[i], "--fidget-early"))
+            p.fidget = 2;
         else if (!strcmp(argv[i], "--cypress-ids"))
             cypress = 1;
         else if (!strcmp(argv[i], "--rescue"))
@@ -477,6 +482,8 @@ int main(int argc, char **argv)
     for (int i = 0; i < st.n_check; i++) {
         int want = expected(st.check[i].name, cable, p.stop, no_driver, no_backup, p.fidget, rescue, bus_needs_cap),
             ok = (int)st.check[i].st == want;
+        if (p.fidget && !strcmp(st.check[i].name, "Controls port: at rest") && !strstr(st.check[i].note, "nobody at it"))
+            ok = 0; /* a press is no echo */
         bad += !ok;
         printf("  %s %-26s %-48s%s\n", tag[st.check[i].st], st.check[i].name, st.check[i].note,
                ok ? "" : want == CK_PASS ? "  <- expected PASS" : want == CK_SKIP ? "  <- expected skip" : "  <- expected FAIL");

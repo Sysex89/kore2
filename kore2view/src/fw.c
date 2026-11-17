@@ -229,9 +229,12 @@ static void journal_add(fw_worker *w, const char *line)
     w->jlen += need;
 }
 
+/* The journal and the terminal get the whole line; the panel's copy is cut
+ * at FW_LOGW (a line of the peek was cut there on 2026-11-17). */
+#define FW_JLINE 640
 static void wlog(fw_worker *w, const char *fmt, ...)
 {
-    char b[FW_LOGW];
+    char b[FW_JLINE];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(b, sizeof b, fmt, ap);
@@ -2194,6 +2197,8 @@ typedef struct {
     SDL_AtomicInt got;  /* bytes back on the cable so far */
     SDL_AtomicInt last; /* ms since t0 when anything last moved, either way */
     SDL_AtomicInt err;  /* a negative libusb error */
+    uint8_t *evs;       /* if set, the events on the cable as they came (4 bytes each), at most ev_max */
+    int ev_max, ev_n;   /* ev_n is read only after the thread has ended */
 } fwb_reader;
 
 static int fwb_read_main(void *arg)
@@ -2219,6 +2224,8 @@ static int fwb_read_main(void *arg)
             r->got_b[c] += (unsigned)nb;
             if (c != x->cable)
                 continue;
+            if (x->evs && x->ev_n < x->ev_max)
+                memcpy(x->evs + 4 * x->ev_n++, in + 4 * i, 4);
             for (int j = 0; j < nb; j++, got++)
                 if (got < x->n)
                     x->back[got] = b[j];
@@ -2237,7 +2244,8 @@ static int fwb_read_main(void *arg)
  * them, in packets of up to 512 bytes as a class driver sends them. Returns
  * the bytes back on that cable, or -1 if a transfer failed. The reader's
  * counts in r are read only after it has ended. */
-static int fwb_exchange(fw_worker *w, fwb_run *r, int cable, const uint8_t *midi, int n, uint8_t *back, unsigned max_ms)
+static int fwb_exchange_ev(fw_worker *w, fwb_run *r, int cable, const uint8_t *midi, int n, uint8_t *back,
+                           unsigned max_ms, uint8_t *evs, int ev_max, int *ev_n)
 {
     static uint8_t ev[4 * FWB_EV_MAX]; /* one job at a time */
     int k = k2m_pack(cable, midi, (size_t)n, ev, FWB_EV_MAX);
@@ -2246,7 +2254,7 @@ static int fwb_exchange(fw_worker *w, fwb_run *r, int cable, const uint8_t *midi
         r->failed = 1;
         return -1;
     }
-    fwb_reader x = {.r = r, .cable = cable, .n = n, .back = back, .t0 = SDL_GetTicks()};
+    fwb_reader x = {.r = r, .cable = cable, .n = n, .back = back, .t0 = SDL_GetTicks(), .evs = evs, .ev_max = ev_max};
     SDL_Thread *th = SDL_CreateThread(fwb_read_main, "kore2-midi-in", &x);
     if (!th) {
         wlog(w, "fw-B: cannot start the reading thread");
@@ -2265,6 +2273,8 @@ static int fwb_exchange(fw_worker *w, fwb_run *r, int cable, const uint8_t *midi
     }
     SDL_SetAtomicInt(&x.stop, 1);
     SDL_WaitThread(th, NULL);
+    if (ev_n)
+        *ev_n = x.ev_n;
     for (int i = 0; i < (sent > 0 ? sent : 0); i++) {
         uint8_t b[3];
         r->sent_b[cable] += (unsigned)k2m_unpack(ev + 4 * i, b);
@@ -2281,6 +2291,33 @@ static int fwb_exchange(fw_worker *w, fwb_run *r, int cable, const uint8_t *midi
         return -1;
     }
     return SDL_GetAtomicInt(&x.got);
+}
+
+static int fwb_exchange(fw_worker *w, fwb_run *r, int cable, const uint8_t *midi, int n, uint8_t *back, unsigned max_ms)
+{
+    return fwb_exchange_ev(w, r, cable, midi, n, back, max_ms, NULL, 0, NULL);
+}
+
+/* Names the control a Controls event stands for, by libkore2's map, for
+ * whoever reads the log. Returns 1 if it is a control's message. */
+static int fwb_describe(const uint8_t e[4], char *what, size_t sz)
+{
+    k2_event ke;
+    if (!k2m_map_event(e, &ke)) {
+        snprintf(what, sz, "not a control's message");
+        return 0;
+    }
+    if (ke.type == K2_EV_BUTTON)
+        snprintf(what, sz, "%s %s", k2m_button_name[ke.index], ke.value ? "pressed" : "released");
+    else if (ke.type == K2_EV_TOUCH)
+        snprintf(what, sz, "knob %d %s", ke.index + 1, ke.value ? "touched" : "let go");
+    else if (ke.type == K2_EV_KNOB)
+        snprintf(what, sz, "knob %d, %+d steps", ke.index + 1, ke.value);
+    else if (ke.type == K2_EV_WHEEL)
+        snprintf(what, sz, "the wheel, %+d", ke.value);
+    else
+        snprintf(what, sz, "rear jack %d at %d of 127", ke.index + 1, e[3]);
+    return 1;
 }
 
 /* A note on and its note off, so that a synth on MIDI OUT (if the cable to
@@ -2452,10 +2489,28 @@ static void fwb_rest(fw_worker *w, fwb_run *r, int idx)
     SDL_LockMutex(w->lock);
     SDL_strlcpy(w->st.prompt, "Hands off the KORE 2 for a few seconds", sizeof w->st.prompt);
     SDL_UnlockMutex(w->lock);
-    uint8_t back[16];
+    uint8_t back[16], evs[4 * 32];
     unsigned before = r->got_ev[0];
-    int echoed = fwb_exchange(w, r, K2M_CABLE_CONTROLS, FWB_NOTE, sizeof FWB_NOTE, back, 2000);
-    if (echoed >= 0) {
+    int ev_n = 0, echoed = 0, controls = 0;
+    /* What comes back while the bench waits for an echo is not all echo: a
+     * control can speak in that half second too (on the unit, 2026-11-17, a
+     * knob did, and was taken for 3 bytes of echo). Each event is named, and
+     * only those that are no control's message count as echoed. */
+    int got = fwb_exchange_ev(w, r, K2M_CABLE_CONTROLS, FWB_NOTE, sizeof FWB_NOTE, back, 2000, evs,
+                              (int)(sizeof evs / 4), &ev_n);
+    for (int i = 0; i < ev_n; i++) {
+        const uint8_t *e = evs + 4 * i;
+        char what[48];
+        uint8_t b[3];
+        if (fwb_describe(e, what, sizeof what))
+            controls++;
+        else
+            echoed += k2m_unpack(e, b);
+        wlog(w, "fw-B at rest: event %02x %02x %02x %02x (%s), within the echo's wait", e[0], e[1], e[2], e[3], what);
+    }
+    if (got > 0 && ev_n == (int)(sizeof evs / 4))
+        wlog(w, "fw-B at rest: more than %d events within the echo's wait; only the first were named", ev_n);
+    if (got >= 0) {
         Uint64 t0 = SDL_GetTicks();
         while (SDL_GetTicks() - t0 < FWB_REST_MS && !quitting(w)) {
             uint8_t in[4 * K2M_PACKET_EVENTS];
@@ -2475,21 +2530,9 @@ static void fwb_rest(fw_worker *w, fwb_run *r, int idx)
                     r->got_ev[c]++;
                     r->got_b[c] += (unsigned)k2m_unpack(e, b);
                 }
-                /* which control it is, by libkore2's map, for whoever reads the log */
-                char what[48] = "not a control's message";
-                k2_event ke;
-                if (k2m_map_event(e, &ke)) {
-                    if (ke.type == K2_EV_BUTTON)
-                        snprintf(what, sizeof what, "%s %s", k2m_button_name[ke.index], ke.value ? "pressed" : "released");
-                    else if (ke.type == K2_EV_TOUCH)
-                        snprintf(what, sizeof what, "knob %d %s", ke.index + 1, ke.value ? "touched" : "let go");
-                    else if (ke.type == K2_EV_KNOB)
-                        snprintf(what, sizeof what, "knob %d, %+d steps", ke.index + 1, ke.value);
-                    else if (ke.type == K2_EV_WHEEL)
-                        snprintf(what, sizeof what, "the wheel, %+d", ke.value);
-                    else
-                        snprintf(what, sizeof what, "rear jack %d at %d of 127", ke.index + 1, e[3]);
-                }
+                char what[48];
+                if (fwb_describe(e, what, sizeof what))
+                    controls++;
                 wlog(w, "fw-B at rest: event %02x %02x %02x %02x (%s)", e[0], e[1], e[2], e[3], what);
             }
         }
@@ -2498,9 +2541,10 @@ static void fwb_rest(fw_worker *w, fwb_run *r, int idx)
     w->st.prompt[0] = 0;
     SDL_UnlockMutex(w->lock);
     unsigned n = r->got_ev[0] - before;
-    wlog(w, "fw-B port 1 (Controls): a note on and off sent to it, %d bytes echoed; %u events from it in %d s at rest",
-         echoed > 0 ? echoed : 0, n, FWB_REST_MS / 1000);
-    if (echoed < 0 || r->failed)
+    wlog(w, "fw-B port 1 (Controls): a note on and off sent to it, %d bytes echoed; %u events from it in %d s at rest, "
+            "%d of them a control's",
+         echoed, n, FWB_REST_MS / 1000, controls);
+    if (got < 0 || r->failed)
         set_check(w, idx, CK_FAIL, "transfer failed (see log)");
     else if (echoed)
         set_check(w, idx, CK_FAIL, "it echoed %d bytes", echoed);

@@ -114,7 +114,7 @@ That first sheet came back: the boot chip is not write-protected by the board, a
 
 B4 is B3 plus the display. After start-up the display says `KORE 2`; then it names the last control you moved, the MIDI message it sent and its value. A music program can also draw on it. Run B3 first if you have not yet. Close any music program that uses MIDI first.
 
-**Run it again (fixed 2026-11-16).** The first runs of B3 and B4 passed everything except the knobs: no knob turn reached the app, because the firmware never read the knobs' chip (notes 10.28). Pull and rebuild (step 2 does both) and run B4 once more, all steps. At step 6, turn each knob a little, both ways, and say whether the display shows `KNOB n` with steps that follow your hand. Running B3 again is optional.
+**Where B4 stands (2026-11-17).** The rerun passed 14 of 15 checks, and **the knobs now reach the app**. The one failure was "Controls port: at rest": while you kept your hands off, one knob sent a single step of its own. The app wrongly called it an echo and did not say which knob it was. The app now names every message in that check (notes 10.29). If you run B4 again (pull, then step 2 rebuilds both), the log will say which knob it was. Also send your notes from steps 3 and 6 if you have them: whether the start-up text was sharp, and whether turning each knob showed `KNOB n` with steps that followed your hand.
 
 1. Plug the MIDI cable from the controller's **MIDI OUT** to its own **MIDI IN**, as for B3.
 2. Pull, then `make -C kore2view && make -C midi`, run `sudo ./kore2view --detach`, pick `b4.ihx` in the dropdown and click LOAD twice.
