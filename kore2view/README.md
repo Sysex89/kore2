@@ -77,6 +77,17 @@ For **M6** (`fw/m6`), stock and the clone also get `06 00` (MIDI read, nothing w
    - **Panel answers: PLAY.** The live view must see PLAY go down with no other button held, then come back up, within 60 s. Any input is not enough: stock sends its report whatever its I2C read returned, so a panel cut off from the bus still gives input of stale bytes. A failure here, with the checks above passed, says the cap takes the I2C bus's pull-up with it and not U101 alone.
    - **Cap on, replug: stock.** The person unplugs, puts the cap back, plugs in and presses a button: input from stock's bcdDevice after the device left the bus, as every replug check.
 
+   **LOADER (b4.ihx)** sits just before RESCUE whenever `midi/build` has a fw-B image, and is named after the latest one. It checks B5, the loader `kore2-midi` (`../midi/loader`): the bench loads nothing, and the installed loader must load fw-B at each plug-in. Install the loader first (`midi/loader/README.md`), then pick the entry and LOAD. Checks:
+   - **Unplug, plug in.** The prompt asks for a replug. The bench waits until no KORE 2 is on the bus, then for one to come back (2 minutes).
+   - **Loads by itself.** Within 15 s of the plug-in, `1209:0001` must be on the bus with the image's bcdDevice. The log follows the bus meanwhile: NI's firmware, its leaving, fw-B. The note says why it fails: NI's firmware stayed (no loader, or it is not running: `journalctl -t kore2-midi`), or another fw-B image runs (the installed loader holds another milestone).
+   - **OS MIDI driver bound**, as for B0.
+   - **RAM = the image.** A peek of the code range, compared byte for byte with the file in the dropdown. SDCC's code and constants are never written at run time, so a difference means the installed loader holds another build: rebuild and reinstall it.
+   - **Restarts after the peek.** fw-B back as before (only a power cycle starts NI's firmware).
+   - **Plug in again: loads.** A second replug must load again, since the loader tries each plug-in once.
+   - **Controls send MIDI**, as for B2, through the live view.
+
+   There is no "stock is back" check: with the loader installed, stock never stays. The other entries' last check waits for stock after a replug, so remove the loader before running them (`install-linux.sh --uninstall`).
+
    For **B0** and **B1** (`midi/`, fw-B: the KORE 2 as a USB-MIDI class device on `1209:0001`), there is no stock half: fw-B has no stock to compare with, and nothing on the panel moves (no LEDs, no display). The device must be running stock when LOAD is clicked. After the load the bench waits for `1209:0001` with the image's `bcdDevice` (`b0.00`, `b0.01`), then:
    - **Descriptors = the image's.** The device, configuration, other-speed and string descriptors the device answers with are the bytes in the image it was loaded from (the strings as the ASCII the firmware widens). The note gives the endpoints' packet size: 512 means high speed. What a class driver makes of them is `midi/tests/test_usb.c`'s job.
    - **OS MIDI driver bound.** Within 3 s a driver of the OS must hold both interfaces (on Linux `snd-usb-audio`: it binds the AudioControl interface and holds the MIDIStreaming one through it). This replaces reading the kernel log. An OS that does not say gets a skip.

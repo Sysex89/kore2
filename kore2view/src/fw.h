@@ -50,6 +50,8 @@ typedef enum {
     FW_TEST_RESCUE, /* no image of ours: the KORE 2 plugged in with JP2's cap off is the bare FX2 (04b4:8613); NI's
                        firmware from the backup of U101 is loaded into RAM through it, the panel must answer, then the
                        cap goes back on (FIRMWARE_NOTES 10.26, OPEN_QUESTIONS A7) */
+    FW_TEST_AUTOLOAD, /* no load by the bench: the installed loader (midi/loader, kore2-midi) must put fw-B into RAM at
+                         each plug-in; the bench checks it is the image it names, byte for byte, then the controls (B5) */
 } fw_test;
 
 typedef struct {
@@ -70,6 +72,12 @@ const char *fw_test_name(fw_test t);
 /* The dropdown's rescue entry (FW_TEST_RESCUE), which loads no file of the
  * list: the panel puts it after the images. */
 void fw_rescue_entry(fw_entry *e);
+/* The dropdown's loader entry (FW_TEST_AUTOLOAD), for the fw-B image the
+ * installed loader should hold: the bench loads nothing, the loader does at
+ * each plug-in, and the bench compares RAM with image's file. */
+void fw_autoload_entry(fw_entry *e, const fw_entry *image);
+/* The index of the latest fw-B milestone in list (b4.ihx before b3.ihx), -1 if none. */
+int fw_newest_fwb(const fw_entry *list, int n);
 
 typedef enum { CK_WAIT, CK_RUN, CK_PASS, CK_FAIL, CK_SKIP } ck_state;
 

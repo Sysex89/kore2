@@ -38,3 +38,4 @@ u101-*.bin
 /kore2view/build/
 /fw/build/
 /midi/build/
+/midi/loader/build/

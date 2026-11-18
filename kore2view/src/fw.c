@@ -140,7 +140,25 @@ const char *fw_test_name(fw_test t)
            : t == FW_TEST_B3 ? "B3 LED check"
            : t == FW_TEST_B4 ? "B4 display check"
            : t == FW_TEST_RESCUE ? "rescue through the bare chip"
+           : t == FW_TEST_AUTOLOAD ? "B5 loader check (kore2-midi)"
                              : "load + verify only";
+}
+
+void fw_autoload_entry(fw_entry *e, const fw_entry *image)
+{
+    *e = *image;
+    snprintf(e->name, sizeof e->name, "LOADER (%.40s)", image->name);
+    e->test = FW_TEST_AUTOLOAD;
+}
+
+int fw_newest_fwb(const fw_entry *list, int n)
+{
+    int best = -1;
+    for (int i = 0; i < n; i++)
+        if (list[i].ok && list[i].test >= FW_TEST_B0 && list[i].test <= FW_TEST_B4 &&
+            (best < 0 || list[i].test > list[best].test))
+            best = i;
+    return best;
 }
 
 void fw_rescue_entry(fw_entry *e)
@@ -749,6 +767,8 @@ static int image_bcd(const k2_image *im)
 /* Every fw-A image reports 0xA0nn (fw/common/desc.h); stock reports 0x0008 or 0x000A. */
 static int is_clone_bcd(unsigned bcd) { return (bcd >> 8) == 0xA0; }
 static int is_fwb_bcd(unsigned bcd) { return (bcd >> 8) == 0xB0; }
+/* NI's firmware as the FX2 booted it from U101: what midi/loader loads (kal_is_stock) */
+static int kal_stock(const k2_fx2_info *in) { return in->vid == K2_VID && in->pid == K2_PID && in->bcd_device < 0x0100; }
 
 /* Waits for the device to come back on a new address with the clone's
  * bcdDevice, polling every 200 ms. Every change on the bus meanwhile is
@@ -3493,6 +3513,216 @@ static void rescue_checks(fw_worker *w)
     wlog(w, "rescue: now unplug the KORE 2, push JP2's cap back on, plug it in, and press a button");
 }
 
+/* ---- B5: kore2-midi loads fw-B at the plug-in (midi/loader) ---- */
+
+enum { CA_PLUG, CA_LOADS, CA_DRIVER, CA_RAM, CA_AGAIN, CA_PLUG2, CA_CONTROLS };
+#define AU_PLUG_MS 120000 /* how long the person gets to unplug and plug in */
+#define AU_LOAD_MS 15000  /* from the plug-in: v8 starts (~1.5 s), the loader's 0.4 s, fw-B's 2 s off the bus */
+
+static int au_list(k2_fx2_info *first)
+{
+    k2_fx2_info l[4];
+    int n = k2_fx2_list(l, 4);
+    if (n > 0 && first)
+        *first = l[0];
+    return n;
+}
+
+/* The person unplugs the KORE 2 and plugs it in; 1 once a KORE 2 is on the
+ * bus again, with *at what was there first and *t0 the time it was seen. */
+static int au_replug(fw_worker *w, int idx, const char *who, k2_fx2_info *at, Uint64 *t0)
+{
+    set_check(w, idx, CK_RUN, "unplug it, plug it in");
+    SDL_LockMutex(w->lock);
+    SDL_strlcpy(w->st.prompt, "Unplug the KORE 2 and plug it in again (the loader should do the rest)",
+                sizeof w->st.prompt);
+    SDL_UnlockMutex(w->lock);
+    wlog(w, "%s: unplug the KORE 2 and plug it in again. The bench sends it nothing; the loader must find it", who);
+    Uint64 start = SDL_GetTicks(), gone_at = 0;
+    int ok = 0;
+    while (!quitting(w) && SDL_GetTicks() - start < AU_PLUG_MS) {
+        int n = au_list(at);
+        if (!gone_at && n == 0) {
+            gone_at = SDL_GetTicks();
+            wlog(w, "%s: +%u ms: no KORE 2 on the bus", who, (unsigned)(gone_at - start));
+        } else if (gone_at && n > 0) {
+            *t0 = SDL_GetTicks();
+            wlog(w, "%s: +%u ms: back on the bus, %u ms after it left: %04x:%04x bcdDevice 0x%04x, bus %u address %u", who,
+                 (unsigned)(*t0 - start), (unsigned)(*t0 - gone_at), at->vid, at->pid, at->bcd_device, at->bus,
+                 at->address);
+            ok = 1;
+            break;
+        }
+        SDL_Delay(50);
+    }
+    SDL_LockMutex(w->lock);
+    w->st.prompt[0] = 0;
+    SDL_UnlockMutex(w->lock);
+    if (ok)
+        set_check(w, idx, CK_PASS, "off %u ms, then back", (unsigned)(*t0 - gone_at));
+    else if (!quitting(w))
+        set_check(w, idx, CK_FAIL, gone_at ? "not back within %u s" : "never left the bus in %u s", AU_PLUG_MS / 1000);
+    return ok;
+}
+
+/* After a plug-in at t0, waits for fw-B with bcdDevice bcd, which only the
+ * loader can have put there. Every change on the bus is logged with its time
+ * since the plug-in, so a failure says what ran instead. */
+static k2_fx2 *au_loaded(fw_worker *w, int idx, const char *who, Uint64 t0, k2_fx2_info first, unsigned bcd,
+                         k2_fx2_info *now)
+{
+    set_check(w, idx, CK_RUN, "waiting for fw-B");
+    k2_fx2_info last = first;
+    int present = 1, stock_seen = kal_stock(&first);
+    while (!quitting(w) && SDL_GetTicks() - t0 < AU_LOAD_MS) {
+        k2_fx2_info in;
+        int n = au_list(&in);
+        unsigned t = (unsigned)(SDL_GetTicks() - t0);
+        if (n > 0 && in.vid == 0x1209 && in.bcd_device == bcd) {
+            const char *err = NULL;
+            k2_fx2 *f = k2_fx2_open_at(&in, now, &err);
+            if (!f) {
+                wlog(w, "%s: +%u ms: fw-B is there but: %s", who, t, err ? err : "?");
+                SDL_Delay(100);
+                continue;
+            }
+            wlog(w, "%s: +%u ms: 1209:0001 bcdDevice 0x%04x, bus %u address %u: the loader put it there%s", who, t,
+                 in.bcd_device, in.bus, in.address, stock_seen ? "" : " (NI's firmware was not seen first: a quick loader)");
+            if (stock_seen)
+                set_check(w, idx, CK_PASS, "%x.%02x, %u ms after the plug-in", bcd >> 8, bcd & 0xff, t);
+            else
+                set_check(w, idx, CK_PASS, "%x.%02x at once (stock not seen)", bcd >> 8, bcd & 0xff);
+            return f;
+        }
+        if (n > 0 && (!present || in.bcd_device != last.bcd_device || in.address != last.address)) {
+            wlog(w, "%s: +%u ms: %04x:%04x bcdDevice 0x%04x, bus %u address %u", who, t, in.vid, in.pid, in.bcd_device,
+                 in.bus, in.address);
+            stock_seen |= kal_stock(&in);
+        } else if (n <= 0 && present)
+            wlog(w, "%s: +%u ms: no KORE 2 on the bus", who, t);
+        present = n > 0;
+        if (n > 0)
+            last = in;
+        SDL_Delay(100);
+    }
+    if (quitting(w))
+        return NULL;
+    if (present && kal_stock(&last)) {
+        wlog(w, "%s: NI's firmware still runs %u s after the plug-in: no loader is installed, or it is not running (on "
+                "Linux: journalctl -t kore2-midi)",
+             who, AU_LOAD_MS / 1000);
+        set_check(w, idx, CK_FAIL, "NI's firmware stayed: no loader?");
+    } else if (present && (last.bcd_device >> 8) == 0xB0) {
+        wlog(w, "%s: fw-B bcdDevice 0x%04x runs, not 0x%04x: the installed loader holds another image. Rebuild and "
+                "reinstall it (midi/loader)",
+             who, last.bcd_device, bcd);
+        set_check(w, idx, CK_FAIL, "%x.%02x runs: another image", last.bcd_device >> 8, last.bcd_device & 0xff);
+    } else if (present) {
+        wlog(w, "%s: bcdDevice 0x%04x runs; neither NI's firmware nor fw-B", who, last.bcd_device);
+        set_check(w, idx, CK_FAIL, "%x.%02x runs, not fw-B", last.bcd_device >> 8, last.bcd_device & 0xff);
+    } else
+        set_check(w, idx, CK_FAIL, "nothing on the bus");
+    return NULL;
+}
+
+/* The loader (midi/loader, B5) puts fw-B into RAM at every plug-in; the
+ * bench loads nothing and only watches, then checks that what runs is the
+ * image it expects, byte for byte, through a peek. */
+static void autoload_checks(fw_worker *w)
+{
+    static k2_image im;    /* one job at a time */
+    static uint8_t back[K2_RAM_SIZE];
+    const fw_entry *e = &w->entry;
+    char err[200];
+    wlog(w, "---- the loader: %s expected at every plug-in", e->path);
+    if (k2_ihex_load(e->path, &im, err, sizeof err)) {
+        wlog(w, "%s", err);
+        set_check(w, CA_PLUG, CK_FAIL, "image did not parse");
+        skip_from(w, CA_PLUG + 1);
+        return;
+    }
+    int bcd = fwb_image_bcd(&im);
+    if (bcd < 0) {
+        set_check(w, CA_PLUG, CK_FAIL, "image has no fw-B descriptor");
+        skip_from(w, CA_PLUG + 1);
+        return;
+    }
+    wlog(w, "the image: %u bytes in 0x%04x..0x%04x, bcdDevice 0x%04x. The installed loader must hold the same: "
+            "kore2-midi --version names its image",
+         im.bytes, im.lo, im.hi - 1, bcd);
+
+    k2_fx2_info first, at, again;
+    Uint64 t0 = 0;
+    if (!au_replug(w, CA_PLUG, "plug-in", &first, &t0)) {
+        skip_from(w, CA_PLUG + 1);
+        return;
+    }
+    k2_fx2 *f = au_loaded(w, CA_LOADS, "plug-in", t0, first, (unsigned)bcd, &at);
+    if (!f) {
+        skip_from(w, CA_LOADS + 1);
+        return;
+    }
+    SDL_LockMutex(w->lock);
+    w->st.dev = DEV_LOADED;
+    SDL_strlcpy(w->st.dev_image, e->name, sizeof w->st.dev_image);
+    w->running = k2_image_has(&im, B4_ID)   ? FW_TEST_B4 /* so a later PEEK decodes its layout */
+                 : k2_image_has(&im, B3_ID) ? FW_TEST_B3
+                 : k2_image_has(&im, B2_ID) ? FW_TEST_B2
+                 : k2_image_has(&im, B1_ID) ? FW_TEST_B1
+                                            : FW_TEST_B0;
+    w->st.inputs = 1;
+    SDL_UnlockMutex(w->lock);
+    fwb_driver(w, f, CA_DRIVER, "after the loader's load");
+
+    /* the code in RAM against the image: SDCC's code and constants are never
+     * written at run time (variables start above them) */
+    nap(w, FWB_SETTLE_MS);
+    set_check(w, CA_RAM, CK_RUN, NULL);
+    cb_ctx c = {w, -1, -1};
+    k2_fx2_cb cb = {cb_log, NULL, &c};
+    if (k2_fx2_peek(f, 0, back, im.hi, &cb) != K2_FX2_OK)
+        set_check(w, CA_RAM, CK_FAIL, "peek failed (see log)");
+    else {
+        unsigned diff = 0, firstd = 0;
+        for (unsigned a = 0; a < im.hi; a++)
+            if (im.set[a] && back[a] != im.data[a] && !diff++)
+                firstd = a;
+        if (!diff) {
+            wlog(w, "the loader's image: all %u bytes in RAM equal %s", im.bytes, e->name);
+            set_check(w, CA_RAM, CK_PASS, "%u B the same", im.bytes);
+        } else {
+            wlog(w, "the loader's image: %u of %u bytes differ from %s, the first at 0x%04x (RAM %02x, file %02x). The "
+                    "installed loader holds an older build: rebuild and reinstall it",
+                 diff, im.bytes, e->name, firstd, back[firstd], im.data[firstd]);
+            set_check(w, CA_RAM, CK_FAIL, "%u bytes differ: old loader?", diff);
+        }
+    }
+    k2_fx2_close(f);
+    /* the peek restarted it: fw-B again, and not NI's firmware (only a power cycle starts that) */
+    f = clone_back(w, &at, (unsigned)bcd, CA_AGAIN, &again);
+    if (!f)
+        return;
+    k2_fx2_close(f);
+
+    /* a second plug-in: the loader tries each plug-in once, so this must load again */
+    if (!au_replug(w, CA_PLUG2, "plug-in 2", &first, &t0)) {
+        skip_from(w, CA_PLUG2 + 1);
+        return;
+    }
+    f = au_loaded(w, CA_PLUG2, "plug-in 2", t0, first, (unsigned)bcd, &at);
+    if (!f) {
+        skip_from(w, CA_PLUG2 + 1);
+        return;
+    }
+    /* as after every enumeration the bench handles: the live view takes the
+     * MIDI interface from the OS's driver, so the driver must have bound first */
+    fwb_driver(w, f, -1, "after plug-in 2");
+    k2_fx2_close(f);
+    wlog(w, "fw-B is running as the loader left it. To have NI's firmware back, remove the loader (midi/loader: "
+            "install-linux.sh --uninstall) and replug");
+    arm_controls(w, CA_CONTROLS); /* through the live view, once job_load lets it go */
+}
+
 /* ---- load ---- */
 
 static void load_and_check(fw_worker *w)
@@ -3564,6 +3794,9 @@ static void load_and_check(fw_worker *w)
     static const char *const rescue[] = {"Bare chip: 04b4:8613",     "Backup file (u101-*.bin)", "RAM write test (256 B)",
                                          "Load v8 from the backup",  "v8 on the bus: 17cc:4712", "Panel answers: PLAY",
                                          "Cap on, replug: stock"};
+    static const char *const autoload[] = {"Unplug, plug in",         "Loads by itself",       "OS MIDI driver bound",
+                                           "RAM = the image",          "Restarts after the peek", "Plug in again: loads",
+                                           "Controls send MIDI"};
     static const char *const plain[] = {"RAM write test (256 B)", "Load + 16 KB verify", "Replug: stock is back"};
     int ri = 0, li = 1, replug = 2; /* check indices of the RAM test, the load and the replug */
     int inputs = e->test == FW_TEST_M3 || e->test == FW_TEST_M4 || e->test == FW_TEST_M5 ||
@@ -3640,6 +3873,11 @@ static void load_and_check(fw_worker *w)
     } else if (e->test == FW_TEST_B4) {
         SET_CHECKS(w, title, b4);
         replug = CB4_REPLUG;
+    } else if (e->test == FW_TEST_AUTOLOAD) {
+        SET_CHECKS(w, title, autoload);
+        w->m5_replug = 0;
+        autoload_checks(w); /* loads nothing: the loader does */
+        return;
     } else if (e->test == FW_TEST_RESCUE) {
         SET_CHECKS(w, title, rescue);
         w->m5_replug = 0;
@@ -3802,7 +4040,7 @@ static void job_load(fw_worker *w)
      * interface the bench's own session needs. */
     int hold = w->entry.test == FW_TEST_M2 || w->entry.test == FW_TEST_M3 || w->entry.test == FW_TEST_M4 ||
                w->entry.test == FW_TEST_M5 || w->entry.test == FW_TEST_M6 || w->entry.test == FW_TEST_B2 ||
-               w->entry.test == FW_TEST_B3 || w->entry.test == FW_TEST_B4;
+               w->entry.test == FW_TEST_B3 || w->entry.test == FW_TEST_B4 || w->entry.test == FW_TEST_AUTOLOAD;
     if (hold)
         hold_source(w); /* if it fails, the EP1 session's claim fails and says so */
     load_and_check(w);

@@ -61,7 +61,10 @@ static void rescan(fwpanel *p)
 {
     char keep[64];
     SDL_strlcpy(keep, p->n ? p->list[p->sel].name : "", sizeof keep);
-    p->n = fw_scan2(p->dir, p->dir2, p->list, FW_MAX - 1);
+    p->n = fw_scan2(p->dir, p->dir2, p->list, FW_MAX - 2);
+    int fwb = fw_newest_fwb(p->list, p->n);
+    if (fwb >= 0) /* the loader check, for the latest fw-B image */
+        fw_autoload_entry(&p->list[p->n++], &p->list[fwb]);
     fw_rescue_entry(&p->list[p->n++]); /* always there: it needs no image of ours */
     p->sel = 0;
     for (int i = 0; i < p->n; i++)
@@ -226,7 +229,10 @@ void fwpanel_draw(SDL_Renderer *r, const fwpanel *p, const fw_status *s)
     /* what the selected image is */
     if (p->n) {
         const fw_entry *e = &p->list[p->sel];
-        if (e->test == FW_TEST_RESCUE) {
+        if (e->test == FW_TEST_AUTOLOAD) {
+            textf(r, PX + 8, PY + 66, C_DIM, "kore2-midi loads it at the plug-in");
+            textf(r, PX + 8, PY + 76, C_DIM, "check: %s", fw_test_name(e->test));
+        } else if (e->test == FW_TEST_RESCUE) {
             textf(r, PX + 8, PY + 66, C_DIM, "v8 from u101-*.bin via 04b4:8613");
             textf(r, PX + 8, PY + 76, C_DIM, "check: %s", fw_test_name(e->test));
         } else if (e->ok) {

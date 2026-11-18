@@ -1,0 +1,11 @@
+# Started by 60-kore2-midi.rules for each plug-in of a KORE 2 with NI's
+# firmware; the instance is BUS-DEV. Its lines are in the journal:
+#   journalctl -t kore2-midi   (or: journalctl -u 'kore2-midi@*')
+[Unit]
+Description=Load fw-B (USB-MIDI) into the KORE 2 at USB %I
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/kore2-midi once --at %I
+SyslogIdentifier=kore2-midi
+TimeoutStartSec=30

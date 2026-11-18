@@ -40,7 +40,7 @@ CLONE_DEF_4 := -DFWA_BCD=0xA004 -DFWA_INPUTS -DFWA_OUTPUTS
 CLONE_DEF_5 := -DFWA_BCD=0xA005 -DFWA_INPUTS -DFWA_OUTPUTS -DFWA_LCD -DFWA_SPLASH
 CLONE_DEF_6 := -DFWA_BCD=0xA006 -DFWA_INPUTS -DFWA_OUTPUTS -DFWA_LCD -DFWA_SPLASH -DFWA_MIDI
 BENCH_MS   := 2 3 4 5 6
-BENCH_SRC  := src/fw.c src/source.c src/ui.c src/layout.c tests/bench.c tests/fake_usb.c
+BENCH_SRC  := src/fw.c src/source.c src/ui.c src/layout.c tests/bench.c tests/fake_usb.c ../midi/loader/autoload.c
 FAKE_DEPS  := tests/fake_dev.c tests/fake_dev.h $(FWC_H) ../libkore2/include/kore2.h
 
 # One object per copy of the firmware. Its zero-initialised globals go into a
@@ -200,6 +200,20 @@ bench-b4-stop: build/bench_b4
 	@./build/bench_b4 --stop --log build/bench-b4-stop.log > build/bench-b4-stop.out 2>&1; rc=$$?; \
 		sed -n '/^checks:/,$$p' build/bench-b4-stop.out; exit $$rc
 
+# B5: no load by the bench. A loader thread runs midi/loader/autoload.c (kore2-midi's core) with
+# b4.ihx against the fake, as the installed loader would; the person replugs when asked.
+# -noloader: none runs, so "Loads by itself" must fail; -stale: the loader's image differs from
+# b4.ihx in one byte, so "RAM = the image" must fail.
+bench-b5: build/bench_b4
+	@./build/bench_b4 --autoload --log build/bench-b5.log > build/bench-b5.out 2>&1; rc=$$?; \
+		sed -n '/^checks:/,$$p' build/bench-b5.out; exit $$rc
+bench-b5-noloader: build/bench_b4
+	@./build/bench_b4 --autoload --no-loader --log build/bench-b5-noloader.log > build/bench-b5-noloader.out 2>&1; rc=$$?; \
+		sed -n '/^checks:/,$$p' build/bench-b5-noloader.out; exit $$rc
+bench-b5-stale: build/bench_b4
+	@./build/bench_b4 --autoload --stale-loader --log build/bench-b5-stale.log > build/bench-b5-stale.out 2>&1; rc=$$?; \
+		sed -n '/^checks:/,$$p' build/bench-b5-stale.out; exit $$rc
+
 # B1 without the cable from MIDI OUT to MIDI IN: port 2's loop must be skipped.
 bench-b1-nocable: build/bench_b1
 	@./build/bench_b1 --no-cable --log build/bench-b1-nocable.log > build/bench-b1-nocable.out 2>&1; rc=$$?; \
@@ -227,7 +241,7 @@ fw-images: FORCE
 # Every run; a minute or two of real time each, so run them side by side: make -j8 bench
 bench: fw-images midi-images
 	$(MAKE) $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable bench-ee \
-		$(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b2-nocable bench-b2-fidget bench-b2-fidget-early bench-b3-stop bench-b4-stop bench-b0-nodriver bench-sm bench-sm-cypress \
+		$(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b2-nocable bench-b2-fidget bench-b2-fidget-early bench-b3-stop bench-b4-stop bench-b5 bench-b5-noloader bench-b5-stale bench-b0-nodriver bench-sm bench-sm-cypress \
 		bench-sm-nobackup bench-rescue bench-rescue-buscap bench-rescue-nobackup
 
 clean:
@@ -237,5 +251,5 @@ clean:
 		build/fake/*.o build/fake/stock/* build/fake/clone*/*
 
 .PHONY: all clean FORCE bench fw-images midi-images $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable \
-	bench-ee $(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b2-nocable bench-b2-fidget bench-b2-fidget-early bench-b3-stop bench-b4-stop bench-b0-nodriver bench-sm bench-sm-cypress \
+	bench-ee $(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b2-nocable bench-b2-fidget bench-b2-fidget-early bench-b3-stop bench-b4-stop bench-b5 bench-b5-noloader bench-b5-stale bench-b0-nodriver bench-sm bench-sm-cypress \
 	bench-sm-nobackup bench-rescue bench-rescue-buscap bench-rescue-nobackup

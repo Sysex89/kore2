@@ -187,6 +187,76 @@ k2_fx2 *k2_fx2_open_bare(k2_fx2_info *info, const char **err)
     return f;
 }
 
+/* 17cc:4712, or 1209:0001 with fw-B's bcdDevice: what k2_fx2_open accepts. */
+static int is_kore2(const struct libusb_device_descriptor *d)
+{
+    return (d->idVendor == VID && d->idProduct == PID) ||
+           (d->idVendor == FWB_VID && d->idProduct == FWB_PID && (d->bcdDevice >> 8) == 0xB0);
+}
+
+int k2_fx2_list(k2_fx2_info *out, int max)
+{
+    libusb_context *ctx;
+    libusb_device **list = NULL;
+    if (libusb_init(&ctx) < 0)
+        return -1;
+    ssize_t n = libusb_get_device_list(ctx, &list);
+    int count = n < 0 ? -1 : 0;
+    for (ssize_t i = 0; i < n; i++) {
+        struct libusb_device_descriptor d;
+        if (libusb_get_device_descriptor(list[i], &d) < 0 || !is_kore2(&d))
+            continue;
+        if (count < max)
+            fill_info(&out[count], list[i], &d);
+        count++;
+    }
+    if (list)
+        libusb_free_device_list(list, 1);
+    libusb_exit(ctx);
+    return count;
+}
+
+k2_fx2 *k2_fx2_open_at(const k2_fx2_info *which, k2_fx2_info *info, const char **err)
+{
+    const char *e = "the KORE 2 is no longer at that address (unplugged, or renumerated)";
+    libusb_device **list = NULL;
+    k2_fx2 *f = calloc(1, sizeof *f);
+    if (!f || libusb_init(&f->ctx) < 0) {
+        if (err) *err = f ? "libusb_init failed" : "out of memory";
+        free(f);
+        return NULL;
+    }
+    ssize_t n = libusb_get_device_list(f->ctx, &list);
+    for (ssize_t i = 0; i < n && !f->h; i++) {
+        struct libusb_device_descriptor d;
+        if (libusb_get_bus_number(list[i]) != which->bus || libusb_get_device_address(list[i]) != which->address ||
+            libusb_get_device_descriptor(list[i], &d) < 0)
+            continue;
+        if (!is_kore2(&d) || d.idVendor != which->vid || d.idProduct != which->pid ||
+            d.bcdDevice != which->bcd_device) {
+            e = "another device is at that address now";
+            break;
+        }
+        if (libusb_open(list[i], &f->h) < 0) {
+            f->h = NULL;
+            e = "cannot open the KORE 2 (no permission: try sudo or the udev rule)";
+            break;
+        }
+        if (info)
+            fill_info(info, list[i], &d);
+        e = NULL;
+    }
+    if (list)
+        libusb_free_device_list(list, 1);
+    if (!f->h) {
+        libusb_exit(f->ctx);
+        free(f);
+        f = NULL;
+    }
+    if (err) *err = e;
+    return f;
+}
+
 void k2_fx2_close(k2_fx2 *f)
 {
     if (!f)

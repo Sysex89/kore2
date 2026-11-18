@@ -22,6 +22,11 @@
  *                   bench's rescue entry loads v8 from the backup through it; the person puts the cap back at
  *                   the replug (notes 10.26)
  *     --bus-needs-cap  with --rescue: the cap carries the I2C pull-up, so the panel check must fail
+ *     --autoload    fw-B build: the dropdown's loader entry (B5). The bench loads nothing; a thread runs
+ *                   kore2-midi's core (midi/loader/autoload.c) with the same image against the fake, as the
+ *                   installed loader would, and the person replugs when asked
+ *     --no-loader   with --autoload: no loader runs, so "Loads by itself" must fail and the rest be skipped
+ *     --stale-loader  with --autoload: the loader's image differs in one byte, so "RAM = the image" must fail
  *
  * Exit 0 if every check ends as expected: PASS, except the loop without the
  * cable (SKIP) and the questions with --stop (FAIL).
@@ -44,6 +49,7 @@
 #include "../src/source.h"
 #include "../src/ui.h"
 #include "fake_dev.h"
+#include "../../midi/loader/autoload.h"
 #include <SDL3/SDL.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -258,6 +264,13 @@ static void person_step(person *p, const fw_status *st, source *src)
             press(0, play ? IO_PLAY : IO_ANY);
             p->step++;
         }
+    } else if (!strncmp(p->prompt, "Unplug the KORE 2 and plug it in", 32)) {
+        /* B5: the loader must do the rest */
+        if (p->step == 0 && age >= 300) {
+            say(p, "unplug the KORE 2 and plug it in");
+            later(0, 4, 0, 0);
+            p->step = 1;
+        }
     } else if (!strncmp(p->prompt, "On the KORE 2: press a button", 29)) {
         /* In M3 this comes straight after the peek, which restarts the clone:
          * wait until the live view has it again, and try again every 3 s for
@@ -296,11 +309,59 @@ static void person_step(person *p, const fw_status *st, source *src)
     }
 }
 
+/* ---- B5: kore2-midi's core, polled as the installed loader polls it ---- */
+
+typedef struct {
+    kal k;
+    SDL_AtomicInt quit;
+} loader;
+
+static void loader_log(void *user, const char *line)
+{
+    (void)user;
+    printf("loader: %s\n", line);
+}
+
+/* The image from the file, as midi/loader builds it in; stale changes one
+ * byte of its code, as an older build of the loader would differ. */
+static int loader_start(loader *ld, const char *path, int stale)
+{
+    static char text[200000];
+    FILE *f = fopen(path, "rb");
+    size_t n = f ? fread(text, 1, sizeof text - 1, f) : 0;
+    if (f)
+        fclose(f);
+    char err[240];
+    ld->k.cb.log = loader_log;
+    const char *base = strrchr(path, '/');
+    if (!n || kal_init(&ld->k, base ? base + 1 : path, text, n, err, sizeof err)) {
+        fprintf(stderr, "loader: %s\n", n ? err : "cannot read the image");
+        return -1;
+    }
+    if (stale)
+        ld->k.im.data[ld->k.im.hi / 2] ^= 0x01;
+    return 0;
+}
+
+static int loader_main(void *arg)
+{
+    loader *ld = arg;
+    while (!SDL_GetAtomicInt(&ld->quit)) {
+        kal_result r = kal_poll(&ld->k, SDL_GetTicks());
+        SDL_Delay(r == KAL_LOADED ? 100 : 250);
+    }
+    return 0;
+}
+
 /* ---- main ---- */
 
 static int expected(const char *name, int cable, int stop, int no_driver, int no_backup, int fidget, int rescue,
-                    int bus_needs_cap)
+                    int bus_needs_cap, int autoload)
 {
+    if (autoload == 2) /* no loader: the plug-in is seen, nothing loads it */
+        return !strcmp(name, "Unplug, plug in") ? CK_PASS : !strcmp(name, "Loads by itself") ? CK_FAIL : CK_SKIP;
+    if (autoload == 3 && !strcmp(name, "RAM = the image"))
+        return CK_FAIL;
     if (rescue && no_backup)
         return !strncmp(name, "Bare chip", 9) ? CK_PASS : CK_SKIP;
     if (rescue && bus_needs_cap && !strncmp(name, "Panel answers", 13))
@@ -328,6 +389,7 @@ int main(int argc, char **argv)
     const char *dir = "../fw/build", *log = NULL;
 #endif
     int cable = 1, no_driver = 0, no_backup = 0, cypress = 0, rescue = 0, bus_needs_cap = 0;
+    int autoload = 0, no_loader = 0, stale = 0; /* autoload: 1 the loader runs, 2 none does, 3 a stale one */
     person p = {0};
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--no-cable"))
@@ -348,6 +410,12 @@ int main(int argc, char **argv)
             rescue = 1;
         else if (!strcmp(argv[i], "--bus-needs-cap"))
             bus_needs_cap = 1;
+        else if (!strcmp(argv[i], "--autoload"))
+            autoload = 1;
+        else if (!strcmp(argv[i], "--no-loader"))
+            no_loader = 1;
+        else if (!strcmp(argv[i], "--stale-loader"))
+            stale = 1;
         else if (!strcmp(argv[i], "--fw-dir") && i + 1 < argc)
             dir = argv[++i];
         else if (!strcmp(argv[i], "--log") && i + 1 < argc)
@@ -371,7 +439,7 @@ int main(int argc, char **argv)
 #endif
     snprintf(logpath, sizeof logpath, "%s", log ? log : "build/bench.log");
     static fw_entry list[64];
-    int n = fw_scan(dir, list, 64), e = -1;
+    int n = fw_scan(dir, list, 63), e = -1; /* one left for the loader entry */
     for (int i = 0; i < n; i++)
         if (!strcmp(list[i].name, image))
             e = i;
@@ -384,6 +452,18 @@ int main(int argc, char **argv)
 #else
     if (rescue) {
         fprintf(stderr, "--rescue needs the SM build (bench_sm)\n");
+        return 2;
+    }
+#endif
+#ifdef FWB
+    if (autoload && e >= 0 && list[e].ok) { /* the dropdown's loader entry, for this image */
+        fw_autoload_entry(&list[n], &list[e]);
+        e = n;
+        autoload = no_loader ? 2 : stale ? 3 : 1;
+    }
+#else
+    if (autoload) {
+        fprintf(stderr, "--autoload needs a fw-B build (bench_b4)\n");
         return 2;
     }
 #endif
@@ -443,6 +523,20 @@ int main(int argc, char **argv)
         fprintf(stderr, "the live view never saw stock: %s\n", fdev_trouble());
         return 1;
     }
+    loader ld = {0};
+    SDL_Thread *ld_th = NULL;
+    if (autoload && autoload != 2) {
+        /* installed with the KORE 2 plugged in: it loads it at once, so the job starts with fw-B running */
+        if (loader_start(&ld, list[e].path, autoload == 3))
+            return 2;
+        ld_th = SDL_CreateThread(loader_main, "loader", &ld);
+        for (int i = 0; i < 200 && (source_bcd(src) >> 8) != 0xB0; i++)
+            SDL_Delay(50);
+        if ((source_bcd(src) >> 8) != 0xB0) {
+            fprintf(stderr, "the loader never brought fw-B up: %s\n", fdev_trouble());
+            return 1;
+        }
+    }
     fw_start_load(fw, &list[e]);
 
     static fw_status st;
@@ -480,7 +574,8 @@ int main(int argc, char **argv)
     printf("\nchecks: %s\n", st.title);
     static const char *const tag[] = {"[    ]", "[ .. ]", "[PASS]", "[FAIL]", "[skip]"};
     for (int i = 0; i < st.n_check; i++) {
-        int want = expected(st.check[i].name, cable, p.stop, no_driver, no_backup, p.fidget, rescue, bus_needs_cap),
+        int want = expected(st.check[i].name, cable, p.stop, no_driver, no_backup, p.fidget, rescue, bus_needs_cap,
+                            autoload),
             ok = (int)st.check[i].st == want;
         if (p.fidget && !strcmp(st.check[i].name, "Controls port: at rest") && !strstr(st.check[i].note, "nobody at it"))
             ok = 0; /* a press is no echo */
@@ -505,6 +600,13 @@ int main(int argc, char **argv)
     else
         printf("log: %s\n", logpath);
     fw_destroy(fw);
+    if (ld_th) {
+        SDL_SetAtomicInt(&ld.quit, 1);
+        SDL_WaitThread(ld_th, NULL);
+        printf("loader: %u loads, %u came back, %u failed\n", ld.k.loads, ld.k.running, ld.k.failed);
+        if (ld.k.failed)
+            bad++;
+    }
     source_stop(src);
     fdev_stop();
     int ok = done && !bad;

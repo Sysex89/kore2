@@ -1,6 +1,6 @@
 # kore2view's firmware bench against a fake KORE 2
 
-`make -C kore2view -j8 bench` runs the bench's checks (`src/fw.c`) for `fw/build/m2.ihx` to `m6.ihx`, for `eedump.ihx` and `safemode.ihx`, for fw-B's `midi/build/b0.ihx`, `b1.ihx` and `b2.ihx`, and the rescue entry, with no device: twenty-one runs. The runs take about a minute in all, side by side, in real time. Each run prints its checklist and must end as expected. Every check must PASS, except in the negative scenarios:
+`make -C kore2view -j8 bench` runs the bench's checks (`src/fw.c`) for `fw/build/m2.ihx` to `m6.ihx`, for `eedump.ihx` and `safemode.ihx`, for fw-B's `midi/build/b0.ihx`, `b1.ihx` and `b2.ihx`, the rescue entry and the loader entry (B5), with no device: twenty-nine runs. The runs take about a minute in all, side by side, in real time. Each run prints its checklist and must end as expected. Every check must PASS, except in the negative scenarios:
 - `bench-m5-stop`: the person answers STOP, so the three questions must FAIL.
 - `bench-m6-nocable`: no MIDI cable, so M6's loop must be skipped.
 - `bench-b1-nocable`: no MIDI cable, so B1's two loop checks must be skipped.
@@ -10,6 +10,10 @@
 - `bench-sm-nobackup`: no backup of U101 to load from, so SM's three rescue checks must be skipped.
 - `bench-rescue-buscap`: JP2's cap carries the I2C bus's pull-up, so with it off the PSoCs do not answer and "Panel answers: PLAY" must FAIL.
 - `bench-rescue-nobackup`: no backup, so everything after "Bare chip" must be skipped.
+- `bench-b5-noloader`: no loader runs, so "Loads by itself" must FAIL and the rest be skipped.
+- `bench-b5-stale`: the loader's image differs from `b4.ihx` in one byte, so "RAM = the image" must FAIL.
+
+`bench-b5` runs the loader entry (`bench_b4 --autoload`). The bench loads nothing: a thread of the bench program runs `midi/loader/autoload.c`, the core of `kore2-midi`, against the fake with `b4.ihx`, polled as the installed program polls it. It loads the fake as soon as the bench starts, as an installed loader would when the KORE 2 is already plugged in. The person replugs at each prompt, and works the controls at the end. The run also fails if the loader counted a failed load. In the fake a load takes milliseconds, so the bench often sees fw-B and never NI's firmware ("at once (stock not seen)"); on the unit a load takes 0.4 s. This run caught a race before the tester saw it: after the second plug-in the first version handed the device to the live view before the OS's driver had bound, the driver bound after the live view's detach, and it took the controls' packets. The job now waits for the driver after each plug-in, as the other fw-B checks do.
 
 `bench-ee` runs the EE image (the U101 dump) against the fake's EEPROM: a 24C64 at `0x51` holding a made-up `C2` image with a serial that is no unit's. `fake_dev.c` runs `eedump_run()` as the image's boot and recognises the image by its id string, since it has no USB descriptor; the dump file it saves lands in `build/`.
 

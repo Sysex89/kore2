@@ -9,12 +9,17 @@ This tree is separate from `fw/` (fw-A, the stock-compatible clone). It started 
 ```
 make -C midi          # build/b0.ihx .. build/b4.ihx (needs sdcc)
 make -C midi test     # host tests under gcc (the knob and panel tests read ../captures and link libkore2's sources)
+make -C midi/loader   # kore2-midi, the loader (B5), with build/b4.ihx built in
 make -C midi sim      # the real images in ucsim (s51, from the sdcc package); B2's to B4's runs take some minutes
 ```
 
 ## On the bench (kore2view), from 2026-11-10
 
 `kore2view` lists `midi/build/*.ihx` in its firmware dropdown and runs each image's checks, as it does for fw-A: `sudo kore2view/kore2view --detach`, pick `b0.ihx` .. `b4.ihx`, LOAD twice, wait about 15 s, replug, press a button, SAVE LOG. For B1 on, plug the cable from MIDI OUT to MIDI IN first. The checks and what they send are in `kore2view/README.md` ("Firmware bench"); the log decodes the debug block with every counter named. `b1.ihx` passed on the unit this way on 2026-11-11 (MILESTONES.md, "The bench for fw-B"). The hand-run commands below are the earlier way, kept because they also show the OS's own MIDI ports (`amidi -l`) at work.
+
+## B5: the loader
+
+`loader/` holds `kore2-midi`, which puts fw-B into the KORE 2's RAM at every plug-in, so nobody has to click LOAD (MILESTONES.md B5, `loader/README.md`). On Linux: `make -C midi && make -C midi/loader && sudo midi/loader/install-linux.sh`, then replug; `journalctl -t kore2-midi` shows each load, and `sudo midi/loader/install-linux.sh --uninstall` brings NI's firmware back at the next plug-in. kore2view's dropdown entry "LOADER (b4.ihx)" checks it.
 
 ## B4: the display
 
@@ -102,3 +107,4 @@ An image that ran on the unit, as it was built then. A later change to `common/`
 | B3 | `2393000` | `90b6782fd5ad525d98d1c5ed7904ec2d` | 2026-11-16, 12 of 13: no knob turn (MILESTONES.md B3, notes 10.28) |
 | B4 | `367278f` | `68c3a7304139027b834562bc5e2af6a4` | 2026-11-16, 14 of 15: no knob turn (MILESTONES.md B4, notes 10.28) |
 | B4 | `255315f` | `e40a4c13ac2bf8dca1bea35f50b13518` | 2026-11-17, 14 of 15: the knobs work through the encoder poll; one knob event at rest, taken by the bench for echo (MILESTONES.md B4, notes 10.29) |
+| B4 | `255315f` | `e40a4c13ac2bf8dca1bea35f50b13518` | 2026-11-18, 15 of 15, with `d64a7af`'s bench: no event at rest (MILESTONES.md B4, notes 10.30) |

@@ -125,6 +125,18 @@ k2_fx2 *k2_fx2_open_port(const k2_fx2_info *where, k2_fx2_info *info, const char
 #define K2_FX2_BARE_PID 0x8613
 k2_fx2 *k2_fx2_open_bare(k2_fx2_info *info, const char **err);
 void k2_fx2_close(k2_fx2 *f);
+/* Every KORE 2 on the bus now, opening none: 17cc:4712 (NI's firmware from
+ * U101, or a fw-A image) and 1209:0001 with fw-B's bcdDevice 0xB0nn, as
+ * k2_fx2_open accepts them. The bare chip (04b4:8613) is not listed. Up to
+ * max go into out; returns how many there are (which may be more than max),
+ * or -1 if libusb could not list the bus. For a loader that watches the bus
+ * (midi/loader). 0.13.0. */
+int k2_fx2_list(k2_fx2_info *out, int max);
+/* Opens the KORE 2 at which's bus and address (from k2_fx2_list), if a
+ * device there still has the same IDs and bcdDevice; a replug or a
+ * renumeration gives it a new address, so an old entry finds nothing.
+ * NULL with a reason in *err. 0.13.0. */
+k2_fx2 *k2_fx2_open_at(const k2_fx2_info *which, k2_fx2_info *info, const char **err);
 
 typedef enum {
     K2_FX2_OK = 0,       /* done, 8051 released */
