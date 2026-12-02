@@ -26,7 +26,7 @@ Detail, acceptance tests, risks and open decisions for each milestone: [`MILESTO
 | M5 | LCD: stock's reset and cmd `08` on Port D / PC0..PC4, plus fw-A's own splash until the host's first `08` (`m5/m5.c`, `common/lcd.c`, `common/gfx.c`, `common/splash.c`) | passed on the tester's unit (2026-11-07, notes 10.20), after a startup fix (notes 10.19); the first build did not come back after the load (2026-11-06, notes 10.18). Since then the splash draws in slices of about 1 ms (MILESTONES M5), not yet on the unit |
 | M6 | MIDI: UART0 at 31,250 baud, MIDI in as report `06`, cmds `06`/`07` (`m6/m6.c`, `common/midi.c`) | passed on the tester's unit (2026-11-07, notes 10.22), MIDI looped through a cable |
 | EE | Reads U101, the boot EEPROM, into RAM for the bench to peek; no USB code (`eedump/eedump.c`, `common/i2c.c` with `FWA_EEPROM`). Reads only: no write routine is linked | ran on the tester's unit (2026-11-08, notes 10.24): U101 is an 8 KB part at `0x51`, read twice identically with 0 errors; the bench's header check was too strict (fixed in kore2view, the image is unchanged) |
-| SM | Hands EP0 back to the FX2 core (RENUM = 0) and reconnects, so the chip presents its own device; the bench finds it by its USB port, peeks through it, and loads NI's v8 from the U101 backup into RAM through it (`safemode/safemode.c`). Writes CPUCS and USBCS only | built and tested offline (2026-11-10); not yet on the unit |
+| SM | Hands EP0 back to the FX2 core (RENUM = 0) and reconnects, so the chip presents its own device; the bench finds it by its USB port, peeks through it, and loads NI's v8 from the U101 backup into RAM through it (`safemode/safemode.c`). Writes CPUCS and USBCS only | passed on the owner's unit (2026-12-02) |
 
 ### Tested images
 
@@ -45,6 +45,7 @@ Commit `8e67c31` (2026-11-07) changed every image from M1 on: `common/usb.c` put
 | `m5.ihx` | 2026-11-07 | `8e67c31` | 11,766 B | `2d8a6c4194ba35442ca6d43c08adc6fd` |
 | `m6.ihx` | 2026-11-07 | `fa488ab` | 13,623 B | `bae633ec109f632dfe69d967c5537d32` |
 | `eedump.ihx` | 2026-11-08 | `29a0692` | 1,311 B | `d00a7935b8df97a12c5bd52b55d65d2d` |
+| `safemode.ihx` | 2026-12-02 (owner's unit) | `8748413` | 462 B | `ffbf4cfcee5f5ab0128a891d47bbe4e9` |
 
 ## M0 run order (on the unit)
 

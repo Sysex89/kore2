@@ -54,7 +54,10 @@
 #include "debug.h"
 #include "fx2regs.h"
 
-#define SCREEN_CONTRAST 45 /* 0..63; NI's default is not known, OpenKoreBridge and M5 use 45 */
+#define SCREEN_CONTRAST 17 /* 0..63; NI's default is not known. Chosen by eye on the owner's unit
+                              (2026-12-02), sweeping 0..63 on a test card; OpenKoreBridge and M5
+                              use 45. The best value differs by panel and temperature: the host
+                              sets its own with SysEx 04. */
 #define SCREEN_ID0 0x7D
 #define SCREEN_ID1 0x4B
 #define SCREEN_ID2 0x32

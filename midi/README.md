@@ -108,3 +108,4 @@ An image that ran on the unit, as it was built then. A later change to `common/`
 | B4 | `367278f` | `68c3a7304139027b834562bc5e2af6a4` | 2026-11-16, 14 of 15: no knob turn (MILESTONES.md B4, notes 10.28) |
 | B4 | `255315f` | `e40a4c13ac2bf8dca1bea35f50b13518` | 2026-11-17, 14 of 15: the knobs work through the encoder poll; one knob event at rest, taken by the bench for echo (MILESTONES.md B4, notes 10.29) |
 | B4 | `255315f` | `e40a4c13ac2bf8dca1bea35f50b13518` | 2026-11-18, 15 of 15, with `d64a7af`'s bench: no event at rest (MILESTONES.md B4, notes 10.30) |
+| B4 in `kore2-midi` 0.1.0 | `8748413` | `e40a4c13ac2bf8dca1bea35f50b13518` | 2026-12-02, the owner's unit: the loader check (B5), 7 of 7, with the unit file's `%i` fix (MILESTONES.md B5, notes 10.32) |

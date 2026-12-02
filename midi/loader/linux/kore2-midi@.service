@@ -1,11 +1,13 @@
 # Started by 60-kore2-midi.rules for each plug-in of a KORE 2 with NI's
-# firmware; the instance is BUS-DEV. Its lines are in the journal:
+# firmware; the instance is BUS-DEV. It is passed as %i, the instance as
+# written: %I would unescape it, and systemd's unescaping turns each '-' into
+# '/' (3-20 became 3/20, which the loader refuses). Its lines are in the journal:
 #   journalctl -t kore2-midi   (or: journalctl -u 'kore2-midi@*')
 [Unit]
-Description=Load fw-B (USB-MIDI) into the KORE 2 at USB %I
+Description=Load fw-B (USB-MIDI) into the KORE 2 at USB %i
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/bin/kore2-midi once --at %I
+ExecStart=/usr/local/bin/kore2-midi once --at %i
 SyslogIdentifier=kore2-midi
 TimeoutStartSec=30

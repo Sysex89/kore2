@@ -31,6 +31,17 @@ Front panel board (all within the `KORE2 v0.5` photos):
 
 Inference to verify on hardware: the FX2LP is the USB device and runs the caiaq protocol, while the PSoCs handle panel input and LED control. The `SV1` I2C bus probably links the two sides, but nothing in the photos or repo confirms this or the real I2C addresses.
 
+## Units
+
+Two units have been measured. Both boot v8 from U101, and their U101 images are the same apart from the serial (`OPEN_QUESTIONS.md` A5).
+
+- **The tester's unit:** every panel control works (FIRMWARE_NOTES 10.6, 10.14, 10.16).
+- **The owner's unit** (from 2026-12-02; panel read on the command line with `kore2ctl record`, `captures/owner-*.txt`) has two faults:
+  - **F1 is stuck closed.** Bit 4 of IO byte 0 is set from power-up (M4's IO block read at boot: `10 00 00 00 ef 00 00`) and stays set: one drop of about 12 ms in a pass over every button under stock, no change in three presses under M4. The owner confirms the button is broken. A host or firmware sees F1 held for as long as the unit runs.
+  - **Knob touch does not reach through this unit's knob caps, which are not NI's (the owner).** IO byte 3 read `00` in every IO report: 123 under stock with every knob turned, 103 under M4 with every knob top touched, 62 with a hand on the case (laptop on mains). M4's power-up touch config reached the PSoC (status 0; 275 I2C writes, 0 failed). With knob 2's cap pulled off, a finger on the bare shaft set knob 2's touch bit (IO byte 3 bit 4) for the five reads the touch lasted (raw reads of I2C `0x24` under stock, `captures/owner-touch-raw-20261202.txt`). So the sensing works and these caps do not couple a finger to the shaft; NI's caps, or caps made conductive to the shaft, should restore touch [inferred]. C11.
+  - **LCD contrast:** under fw-B the display was poor at contrast 45 (the `81` command's value, 0..63; OpenKoreBridge's and M5's). Swept 0..63 by eye on a test card, the owner kept 17, now fw-B's default (`midi/MILESTONES.md` B4). The tester's unit has not been judged.
+  - Everything else works: the other 21 buttons (one clean edge per press, no bounce), all eight knobs in both directions, the wheel. The four jacks read 0 with nothing plugged in.
+
 ## Additional photo observations and probing landmarks (2026-10-28 pass)
 
 These are visual observations, not a traced schematic. Photo references below use the timestamp suffix from the index.
