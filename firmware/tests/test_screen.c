@@ -1,6 +1,6 @@
 /*
  * Host tests for B4: firmware/common/screen.c and lcd.c with B4's main loop
- * (firmware/b4/b4.c, linked as it is, without its main()), under gcc against the
+ * (firmware/full/b4.c, linked as it is, without its main()), under gcc against the
  * mock register file. tests/model.h plays the USB core, tests/psoc.h the I2C
  * controller and the PSoCs, and this file the LCD controller: an ST7565-class
  * part as far as NI's init and blits use it (page, column, data with the

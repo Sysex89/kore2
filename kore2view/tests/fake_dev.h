@@ -12,7 +12,7 @@
  *           debug block.
  *   clone   the image under test, started when the bench releases the 8051
  *           with it in RAM: tools/fx2/eedump (EEDUMP), tools/fx2/safemode
- *           (SAFEMODE), or fw-B (FWB: firmware/common and b4/b4.c), a
+ *           (SAFEMODE), or fw-B (FWB: firmware/common and full/b4.c), a
  *           USB-MIDI device on 1209:0001 that the OS's class driver binds to.
  *
  * A device thread runs the firmware's main-loop passes and delivers its

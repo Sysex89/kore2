@@ -1,6 +1,6 @@
 /*
- * Host tests for B2: firmware/common/panel.c, i2c.c and map.c with B2's main-loop
- * pass (tests/fixtures/b2_pass.c, B2's main loop from the tag research-2026-12), under gcc against
+ * Host tests for the controls: firmware/common/panel.c, i2c.c and map.c with the
+ * stored image's main-loop pass (stored/s1.c, B2's configuration), under gcc against
  * the mock register file. tests/model.h plays the USB core; this file plays
  * the I2C controller, the three panel PSoCs behind it with their interrupt
  * pins, the clock (TH0, 128 us a step) and the UART.
@@ -48,7 +48,7 @@ static int fails, checks;
 
 #include "model.h"
 
-void b2_pass(void);
+void s1_pass(void);
 
 /* ---- the UART: bytes sent are kept; nothing comes in ---- */
 static uint8_t wire[256];
@@ -122,7 +122,7 @@ static void host_read(void)
 /* One pass with the host reading. */
 static void pump(void)
 {
-    b2_pass();
+    s1_pass();
     uart_tick();
     host_read();
 }
@@ -180,7 +180,7 @@ static void boot(int configured)
     got_n = undecoded = 0;
     th_acc = 0;
     usb_config = 0;
-    debug_boot('2');
+    debug_boot('8'); /* stored/s1.c's main */
     panel_debug_boot();
     umidi_init();
     din_init();
@@ -267,7 +267,7 @@ static void test_init(void)
           "the encoder PSoC not answered at the start: armed %d, reads %d, polls %d, news %d", m.erp_armed, DBGP.reads_erp, DBGP.erp_polls,
           DBGP.erp_poll_news);
     CHECK(!(IOE & PE7) && panel_pending == 0, "PE7 or a flag left after the start");
-    CHECK(DBG.version == PANEL_DEBUG_VERSION && DBG.magic[3] == '2', "debug block version %d", DBG.version);
+    CHECK(DBG.version == PANEL_DEBUG_VERSION && DBG.magic[3] == '8', "debug block version %d", DBG.version);
     CHECK(DBGP.boot_pins == 0x03 && DBGP.reads_io == 1, "boot pins %02x", DBGP.boot_pins);
 
     /* held at the start: the baseline, nothing sent, and the release later says so */
@@ -521,13 +521,13 @@ static void test_backpressure(void)
     for (int i = 0; i < 40; i++) {
         slave[A_IO][1] = 0x40;
         psoc_io();
-        b2_pass();
+        s1_pass();
         slave[A_IO][1] = 0;
         psoc_io();
         for (int p = 0; p < 100; p++) {
             th_acc += 2;
             TH0 = (uint8_t)(long)th_acc;
-            b2_pass();
+            s1_pass();
         }
     }
     CHECK((EP6CS & EPCS_FULL) && DBGP.ev_buttons == 2, "the host not reading: %d events queued", DBGP.ev_buttons);
@@ -535,14 +535,14 @@ static void test_backpressure(void)
     slave[A_IO][1] = 0x40;
     slave[A_IO][3] = 0x40;
     psoc_io();
-    b2_pass();
+    s1_pass();
     set_knob(0, 3.0);
     psoc_erp();
-    b2_pass();
+    s1_pass();
     for (int i = 1; i <= 10; i++) {
         set_knob(0, 3.0 - i * 0.1); /* 40 steps a report, 400 in all */
         psoc_erp();
-        b2_pass();
+        s1_pass();
     }
     CHECK(DBGP.ev_buttons == 2 && DBGP.ev_knob == 0 && DBGP.late > 0, "queued while full: %d buttons, %d knob", DBGP.ev_buttons, DBGP.ev_knob);
     host_read();
@@ -562,13 +562,13 @@ static void test_backpressure(void)
     slave[A_IO][1] = 0x40;
     slave[A_IO][4] = 0x10;
     psoc_io();
-    b2_pass();
+    s1_pass();
     set_knob(0, 3.0);
     psoc_erp();
-    b2_pass();
+    s1_pass();
     set_knob(0, 3.3);
     psoc_erp();
-    b2_pass();
+    s1_pass();
     CHECK(m.reads[A_IO] == 2 && m.reads[A_ERP] == 3 && panel_pending == 0, "not configured: the blocks are still read");
     setup(0x00, 9, 1, 0);
     run_ms(30);
@@ -658,7 +658,7 @@ static void test_loop(void)
     din_isr();
     slave[A_IO][2] = 0x01;
     psoc_io();
-    b2_pass();
+    s1_pass();
     while (host_take())
         ;
     CHECK(in_taken_bytes == 8 && taken[0] == 0x1F && taken[1] == 0xF8 && taken[4] == 0x0B && taken[6] == 105, "DIN IN and a button in one packet: %d bytes",
@@ -666,13 +666,13 @@ static void test_loop(void)
     in_taken_bytes = 0;
     /* PE0: high for 4096 passes, low for 4096 */
     boot(1);
-    b2_pass();
+    s1_pass();
     CHECK(IOE & 0x01, "PE0 low after the first pass");
     for (int i = 0; i < 4096; i++)
-        b2_pass();
+        s1_pass();
     CHECK(!(IOE & 0x01), "PE0 high after 4097 passes");
     for (int i = 0; i < 4096; i++)
-        b2_pass();
+        s1_pass();
     CHECK(IOE & 0x01, "PE0 low after 8193 passes");
     /* the debug block's fixed places */
     CHECK(sizeof(struct fwb_debug_panel) == PANEL_DEBUG_LEN && PANEL_DEBUG_ADDR == DEBUG_ADDR + DEBUG_LEN, "the panel block's size");
@@ -689,7 +689,7 @@ static void test_loop(void)
     psoc_analog();
     pump();
     const uint8_t *d = FX2_XBUF(DEBUG_ADDR);
-    CHECK(!memcmp(d, "K2B2", 4) && d[4] == 3, "magic and version");
+    CHECK(!memcmp(d, "K2B8", 4) && d[4] == 3, "magic and version");
     CHECK(d[0x80] == 1 && d[0x82] == 1 && d[0x84] == 1, "interrupt counts at 0x80: %d %d %d", d[0x80], d[0x82], d[0x84]);
     CHECK(d[0x86] == 2 && d[0x88] == 1 && d[0x8A] == 2, "read counts at 0x86: %d %d %d", d[0x86], d[0x88], d[0x8A]);
     CHECK(d[0x8C] == 0 && d[0x8D] == 0 && d[0x8F] == 0x03, "I2C status and boot pins");

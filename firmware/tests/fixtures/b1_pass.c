@@ -2,8 +2,8 @@
  * A test fixture, not a firmware image: the main-loop pass of fw-B's
  * milestone B1 (the image itself is in the tag research-2026-12).
  * tests/test_din.c drives din.c (the 5-pin port) and umidi.c through it, in
- * a smaller configuration than b4/b4.c: port 1 echoes, as B0 and B1 did. The
- * shipped firmware's pass is b4/b4.c's b4_pass, which tests/test_screen.c
+ * a smaller configuration than full/b4.c: port 1 echoes, as B0 and B1 did. The
+ * shipped firmware's pass is full/b4.c's b4_pass, which tests/test_screen.c
  * drives.
  */
 #include "debug.h"

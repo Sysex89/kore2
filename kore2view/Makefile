@@ -105,7 +105,7 @@ bench-rescue-buscap: build/bench_sm
 bench-rescue-nobackup: build/bench_sm
 	$(call RUN,bench_sm,bench-rescue-nobackup,--rescue --no-backup)
 
-# fw-B (firmware/): firmware/common and b4/b4.c under gcc, a USB-MIDI device
+# fw-B (firmware/): firmware/common and full/b4.c under gcc, a USB-MIDI device
 # on 1209:0001 that the fake's class driver binds to; stock is the same copy
 # as above, for the load and the replug. firmware/common's headers go first on
 # the include path: they carry the names of tools/fx2/common's. Not its i2c.c:
@@ -114,7 +114,7 @@ MIDC      := ../firmware/common
 MIDC_H    := $(wildcard $(MIDC)/*.h)
 FWB_FLAGS := -std=gnu11 -O1 -g -Wall -Wextra -DFX2_HOST_TEST -I$(MIDC) -DFWB_I2C_WRITE -DFWB_SCREEN -DFWB_BCD=0xB004
 FWB_SRC   := $(addprefix $(MIDC)/,usb.c desc.c umidi.c debug.c din.c panel.c knob.c map.c leds.c lcd.c screen.c) \
-	../firmware/b4/b4.c
+	../firmware/full/b4.c
 
 build/fake/cloneB4.o: $(FWB_SRC) $(MIDC_H)
 	mkdir -p build/fake/cloneB4

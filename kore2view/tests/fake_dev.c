@@ -2,7 +2,7 @@
  * The fake KORE 2 (fake_dev.h). Its stock firmware is tools/fx2/common, fw-A's
  * clean-room copy of NI's v8, under gcc; the image loaded into it is one of
  * three, chosen when this file is built: EEDUMP (tools/fx2/eedump), SAFEMODE
- * (tools/fx2/safemode) or FWB (fw-B, firmware/common and b4/b4.c under gcc,
+ * (tools/fx2/safemode) or FWB (fw-B, firmware/common and full/b4.c under gcc,
  * whose headers then come first on the include path: they carry the names of
  * tools/fx2/common's, and its fx2regs.h has all of their registers).
  */
@@ -26,7 +26,7 @@
 #include "panel.h"
 #include "screen.h"
 #include "umidi.h"
-void b4_pass(void); /* firmware/b4/b4.c's main loop, one pass */
+void b4_pass(void); /* firmware/full/b4.c's main loop, one pass */
 #else
 #include "ep1.h"
 #include "fx2regs.h"

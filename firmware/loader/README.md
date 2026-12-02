@@ -1,6 +1,6 @@
 # kore2-midi: the MIDI firmware at every plug-in
 
-fw-B lives in the KORE 2's RAM, so a power cycle brings NI's firmware back from the boot EEPROM (U101). `kore2-midi` puts fw-B back each time: when a KORE 2 shows up with NI's firmware, it loads the image built into it, and the controller becomes a USB-MIDI device the OS drives with its own MIDI driver. It never writes U101: with the loader removed, the next plug-in is NI's firmware again. This is the stopgap until fw-B can live in U101, which needs more room than U101's 8 KB and a safe mode to recover from a bad write (`docs/FIRMWARE_NOTES.md` 10.25, `tools/fx2/README.md`).
+fw-B lives in the KORE 2's RAM, so a power cycle brings NI's firmware back from the boot EEPROM (U101). `kore2-midi` puts fw-B back each time: when a KORE 2 shows up with NI's firmware, it loads the image built into it, and the controller becomes a USB-MIDI device the OS drives with its own MIDI driver. It never writes U101: with the loader removed, the next plug-in is NI's firmware again. This is Path A, which carries the full firmware. Path B keeps a smaller cut of fw-B in U101 itself, behind a starter with a safe mode to recover from a bad write (`../stored/README.md`, `docs/FIRMWARE_NOTES.md` 10.25); the full image does not fit U101's 8 KB.
 
 ```
 make -C firmware             # the image (sdcc)

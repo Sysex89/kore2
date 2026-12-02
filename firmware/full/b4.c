@@ -1,5 +1,6 @@
 /*
- * fw-B milestone B4: the display. B3's controls and LEDs, plus the LCD
+ * The full image, Path A (firmware/README.md, "Two paths"), loaded into RAM
+ * at every plug-in by loader/kore2-midi. fw-B milestone B4: the display. B3's controls and LEDs, plus the LCD
  * (common/screen.c): NI's init, then the firmware's own view of the last
  * control sent until the host writes the display with fw-B's SysEx on the
  * Controls port (screen.h has the protocol). fw-A's splash is not copied.

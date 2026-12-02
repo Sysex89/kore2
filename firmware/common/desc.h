@@ -16,8 +16,9 @@
  * number is the jack's place in its endpoint's list (desc.c).
  *
  * USB ID: 1209:0001, pid.codes' test PID, until the project has a PID of its
- * own (firmware/MILESTONES.md). bcdDevice is 0xB000 + the milestone, so tools tell
- * fw-B (0xB0nn) from stock (0x0008) and fw-A (0xA0nn).
+ * own (firmware/MILESTONES.md). bcdDevice is 0xB000 + the milestone for the full
+ * image (B4 is 0xB004) and 0xB080 + the version for the stored image (S1 is
+ * 0xB081), so tools tell fw-B (0xB0nn) from stock (0x0008) and fw-A (0xA0nn).
  */
 #ifndef FWB_DESC_H
 #define FWB_DESC_H

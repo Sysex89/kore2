@@ -20,7 +20,7 @@ build:
 build/bin2c: bin2c.c | build
 	$(CC) $(CFLAGS) -o $@ $<
 
-# The image is rebuilt by make -C midi; this only copies it in.
+# The image is rebuilt by make -C firmware; this only copies it in.
 build/image.c: $(IMAGE) build/bin2c
 	build/bin2c $(notdir $(IMAGE)) $(IMAGE) > $@
 

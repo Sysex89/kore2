@@ -7,18 +7,35 @@ A firmware for the KORE 2's USB chip (a Cypress FX2LP, an 8051) that makes the c
 
 It runs from RAM only. NI's firmware still boots from the controller's EEPROM at every power-up, and the firmware here is loaded on top of it through the FX2's `0xA0` request; unplugging brings NI's firmware back. Nothing here writes the EEPROM. `MILESTONES.md` has the design decisions and the record of each step (B0..B5).
 
+## Two paths
+
+The FX2 has no flash. At power-up its boot ROM copies a firmware from the 8 KB EEPROM U101 into RAM, and U101 holds NI's. fw-B can take over in two ways, and this directory builds an image for each from the same `common/` code:
+
+| | Path A: loaded | Path B: stored |
+|---|---|---|
+| Image | `full/b4.c` → `build/b4.ihx`: everything (controls, lights, display, DIN), 15,021 bytes of code | `stored/s1.c` → `build/s1.ihx`: a cut that can fit U101 (first cut: controls and DIN), 9,915 bytes of code |
+| Gets in by | `loader/kore2-midi`, a program installed on the host like a driver, which loads it into RAM whenever NI's firmware appears | the boot ROM, from U101: a small starter there unpacks the image into RAM (`stored/README.md`) |
+| The person needs | the loader installed (Linux; the macOS one is untested) | nothing |
+| U101 | untouched | written once, on the owner's word, after that unit's backup |
+| State | works: B4 passed every bench check, the loader 7 of 7 | S1 builds and passes the host tests; the starter, the packer, the bench and the writer are still to come |
+
+Both images speak the same MIDI map and run from RAM, so Path B's image is developed and tested like Path A's: loaded through `0xA0`, nothing written. Under either, the FX2 core still answers `0xA0`, so a unit running S1 from U101 could still take the full image from a host; the loader does not do that, since it acts only when NI's firmware appears.
+
 ## Build and test
 
 ```
-make -C firmware           # build/b4.ihx (needs sdcc)
+make -C firmware           # build/b4.ihx and build/s1.ihx (needs sdcc)
 make -C firmware test      # host tests under gcc; the knob and panel tests read ../captures and link libkore2's sources
-make -C firmware sim       # the real image in ucsim (s51, from the sdcc package): timing, the init, SysEx through USB packets
+make -C firmware sim       # B4 in ucsim (s51, from the sdcc package): timing, the init, SysEx through USB packets
+make -C firmware budget    # Path B: does S1 fit U101 beside the starter (estimates; stored/README.md)
 make -C firmware/loader    # kore2-midi, with build/b4.ihx built in
 ```
 
 `make -C kore2view bench` then runs kore2view's whole firmware bench against a fake KORE 2 that runs this code under gcc (`kore2view/tests/README.md`).
 
 ## Load it
+
+These are for B4, the full image. S1 loads the same ways by hand (`stored/README.md`).
 
 - **Every plug-in, on Linux:** `sudo firmware/loader/install-linux.sh`, then replug. A udev rule and a systemd unit run `kore2-midi`, which loads the image whenever NI's firmware appears; `journalctl -t kore2-midi` shows each load. `--uninstall` removes it. See `loader/README.md`; the macOS launch agent there is written but untested.
 - **Once, with checks:** `kore2view/kore2view --detach` (pick `b4.ihx`, click LOAD twice) or `kore2view/kore2bench b4`. That loads it, checks it against the image, and asks the person a few questions on the controller.
@@ -72,17 +89,21 @@ common/leds.c              the LED PSoCs: NI's touch config, the start-up sweep,
 common/lcd.c screen.c      the LCD's bus and init, the firmware's view, the SysEx commands
 common/debug.c debug.h     the debug block at 0x3E00
 common/fx2regs.h           FX2LP registers (and the host-test hooks)
-b4/b4.c                    main: start-up and the main loop
-loader/                    kore2-midi, the loader
+full/b4.c                  Path A's image: start-up and the main loop of the full firmware
+loader/                    Path A's host side: kore2-midi, the loader
+stored/s1.c                Path B's image: start-up and the main loop of the stored cut
+stored/budget.py           Path B's size check against U101 (make budget)
+stored/README.md           Path B's design, budget, pieces and open decisions
 tests/                     host tests (gcc, a model of the registers, the PSoCs and the LCD), ucsim scripts
-tests/fixtures/            B1..B3's main-loop passes, which their host tests still drive
+tests/fixtures/            B1's and B3's main-loop passes, which their host tests still drive
 ```
 
 ## Changing it
 
-- **Space is the constraint.** Code and data share 16 KB of RAM. B4 uses 15,047 of the 15,232 bytes its split gives code (185 left), its XDATA ends at `0x3D77`, the 8051's internal RAM is full, and the DIN rings already sit in the FX2LP's separate 512-byte RAM at `0xE000`. `build/b4/b4.mem` shows the numbers after each build. SDCC's code for 32-bit arithmetic and for state in XDATA is large; the knob decode and the panel are the biggest parts.
+- **Space is the constraint, a different one on each path.** For S1 it is U101: run `make -C firmware budget` after a change (`stored/README.md`). For B4 it is RAM: code and data share 16 KB, and B4 uses 15,047 of the 15,232 bytes its split gives code (185 left), its XDATA ends at `0x3D77`, the 8051's internal RAM is full, and the DIN rings already sit in the FX2LP's separate 512-byte RAM at `0xE000`. `build/b4/b4.mem` and `build/s1/s1.mem` show the numbers after each build. SDCC's code for 32-bit arithmetic and for state in XDATA is large; the knob decode and the panel are the biggest parts.
 - **No initialised `__xdata` or `__pdata` variables.** SDCC's start-up would initialise them through P2, which on the FX2 is IOC; the Makefile rejects such a link (`docs/FIRMWARE_NOTES.md` 10.19). Set them in code instead.
-- **bcdDevice** is `0xB000` + the milestone (`0xB004`). libkore2 opens `1209:0001` only with a bcdDevice of `0xB0nn`, and the loader loads only NI's firmware, never this.
+- **bcdDevice** is `0xB000` + the milestone for the full image (`0xB004`) and `0xB080` + the version for the stored one (`0xB081`). libkore2 opens `1209:0001` only with a bcdDevice of `0xB0nn`, which covers both, and the loader loads only over NI's firmware, never over these.
+- **A change to `common/`** reaches both images: `make -C firmware` builds both, and `test` covers both (`test_panel` drives S1's pass, `test_screen` B4's).
 - **Main-loop passes stay short**, so MIDI keeps flowing while the display redraws: the view draws one page a pass, at most about 1.5 ms, and the longest pass while it draws is about 3.1 ms on the unit's clock. `tests/sim_b4.py` measures both; the bench's peek logs the longest page draw.
 - **Run** `make -C firmware test`, `make -C firmware sim` and `make -C kore2view bench` after a change. A change to `common/map.c` needs the same change in `libkore2/src/kore2_map.c`.
 - **A change that alters the image** gets a row in the table below once it has run on a unit.
@@ -101,4 +122,4 @@ An image that ran on a unit, as it was built then. Check out the commit and `mak
 | B4 | `255315f` | `e40a4c13ac2bf8dca1bea35f50b13518` | 2026-11-18, 15 of 15, with `d64a7af`'s bench: no event at rest (MILESTONES.md B4, notes 10.30) |
 | B4 in `kore2-midi` 0.1.0 | `8748413` | `e40a4c13ac2bf8dca1bea35f50b13518` | 2026-12-02, the owner's unit: the loader check, 7 of 7 (MILESTONES.md B5, notes 10.32) |
 
-The image this tree builds, md5 `3b3cbfe9391f7fc487d6c15c7f5379e1`, is built from the last row's source with one change, the default contrast 17 instead of 45 (`SCREEN_CONTRAST`, `531b15e`). This build has not run through the bench on a unit yet.
+The B4 this tree builds, md5 `3b3cbfe9391f7fc487d6c15c7f5379e1`, is built from the last row's source with one change, the default contrast 17 instead of 45 (`SCREEN_CONTRAST`, `531b15e`). This build has not run through the bench on a unit yet. S1 has not run on a unit.
