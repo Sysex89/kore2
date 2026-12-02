@@ -61,7 +61,7 @@ SDCC is `sdcc-sdcc` on Fedora (the Makefiles find it). Cap parallel jobs at 10.
 
 ## fw-B facts to keep in mind
 
-- **USB:** `1209:0001` (pid.codes' test PID until the repo is public with an open licence; no LICENSE file yet), bcdDevice `0xB004`, two interfaces (AudioControl, MIDIStreaming), EP2 OUT and EP6 IN (a high-speed bulk endpoint must declare 512 bytes; EP1 has 64).
+- **USB:** `1209:0001` (pid.codes' test PID until the repo is public; it is MIT-licensed, `LICENSE`), bcdDevice `0xB004`, two interfaces (AudioControl, MIDIStreaming), EP2 OUT and EP6 IN (a high-speed bulk endpoint must declare 512 bytes; EP1 has 64).
 - **The owner's decisions:** knobs as relative CCs decoded on the 8051; buttons as CCs (127/0), not notes, so a DAW playing the port as a keyboard stays silent; host-driven LEDs and LCD with local defaults; the DIN jacks as port 2. The CC numbers, CC 15 for the wheel, CC 89 for the backlight, the jacks' controllers and the SysEx format `F0 7D 4B 32 <cmd>` are Claude's choices. The map exists twice (`firmware/common/map.c`, `libkore2/src/kore2_map.c`); a test holds them equal.
 - **Space:** 15,047 of the 15,232 bytes of code room are used (185 left); internal RAM is full; the DIN rings live in the FX2LP's 512-byte data RAM at `0xE000`.
 - **No initialised `__xdata`/`__pdata`:** SDCC's start-up would write them through P2, which is IOC on the FX2; the Makefiles reject such a link (FIRMWARE_NOTES 10.19).

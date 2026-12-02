@@ -6,7 +6,7 @@ fw-B turns the KORE 2 into a USB-MIDI 1.0 class device, so macOS, Linux and Wind
 
 ## Decisions (the owner, 2026-11-07)
 
-- **USB ID: pid.codes.** During development the image uses pid.codes' test PID `1209:0001`. A PID of its own needs a public repository with an open licence: the repo is private and has no LICENSE file yet, so that is **open** and the owner's call. NI's `17cc:4712` is out: `snd-usb-caiaq` and NI's drivers would claim the device.
+- **USB ID: pid.codes.** During development the image uses pid.codes' test PID `1209:0001`. A PID of its own needs a public repository with an open licence: the repo is MIT-licensed (`LICENSE`, the owner, 2026-12-02) but still private, so the PID waits on publishing it, the owner's call. NI's `17cc:4712` is out: `snd-usb-caiaq` and NI's drivers would claim the device.
 - **Knobs: relative CC.** Each turn sends a signed step as one CC, coded binary offset: 64 = no change, 65 = +1, 63 = −1 (Ableton "Relative (Binary Offset)", Bitwig "Relative 64"). The knob decode moves from the host to the 8051 (a fixed-point port of libkore2's `k2_knob_update`, which needs no floating point).
 - **Feedback: the host, with local defaults.** The host sets LEDs with the same CCs the controls send, and writes the LCD with SysEx. Until the host does, the firmware lights pressed buttons and shows the last control moved.
 - **Buttons send CCs, not notes (the owner, 2026-11-16).** A DAW that takes the Controls port as a keyboard would play a note on an armed track at every button press. The 22 buttons use MIDI's undefined controllers 102..119 and 85..88: 127 pressed, 0 released (the table in B2). This changed B2 before it reached the unit.

@@ -89,6 +89,10 @@ Every write to the device goes through one file, `libkore2/src/kore2_fx2.c`, who
 
 **The way here.** The work went through a stock-compatible clone of NI's firmware (fw-A, milestones M0..M6), the USB-MIDI firmware's earlier steps (B0..B3), a probe kit, reverse-engineering scripts, the list of open questions, and step-by-step test sheets for the tester. All of it is in the git tag `research-2026-12` (`git checkout research-2026-12`). `docs/FIRMWARE_NOTES.md` cites its paths and question IDs.
 
+**Thanks** to [phreneerees](https://github.com/phreneerees), the tester, who ran every hardware test on his own KORE 2, from the first image of our own code on 2026-11-01 to the USB-MIDI firmware passing all fifteen checks, the jumper and multimeter sessions and the rescue among them.
+
+**Licence:** MIT (`LICENSE`). It covers this repository's own code and docs, not NI's firmware, drivers or anything in `reference/` and `work/`.
+
 Not in git: `reference/` (third-party material: NI's installers, photos, OpenKoreBridge), `work/` (binaries extracted from NI's installers: untrusted, never run), `dist/`, and any `u101-*.bin` backup (it holds the unit's serial number).
 
 
