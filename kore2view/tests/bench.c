@@ -44,6 +44,7 @@
  * to, and then works the controls once the live view has the device, which
  * it reads as USB-MIDI.
  */
+#include "../src/cli.h"
 #include "../src/fw.h"
 #include "../src/layout.h"
 #include "../src/source.h"
@@ -309,6 +310,15 @@ static void person_step(person *p, const fw_status *st, source *src)
     }
 }
 
+/* cli_loop's hook: the person acts on what the bench shows, and the queued
+ * presses and replugs happen when due; the run is not over while any wait. */
+static int person_hook(void *ctx, const fw_status *st, source *src)
+{
+    person_step(ctx, st, src);
+    run_queue();
+    return queued;
+}
+
 /* ---- B5: kore2-midi's core, polled as the installed loader polls it ---- */
 
 typedef struct {
@@ -485,8 +495,6 @@ int main(int argc, char **argv)
     }
     fdev_start(cable);
     layout_init();
-    static ui_state ui;
-    ui_init(&ui);
     source *src = source_start_live(1);
     fw_worker *fw = fw_create();
     fw_set_source(fw, src);
@@ -540,35 +548,8 @@ int main(int argc, char **argv)
     fw_start_load(fw, &list[e]);
 
     static fw_status st;
-    Uint64 start = SDL_GetTicks(), last = start;
-    int done = 0;
-    char last_line[FW_LOGW] = "";
-    while (!done && SDL_GetTicks() - start < RUN_MS) {
-        timed_event te[128];
-        int k;
-        while ((k = source_poll(src, te, 128)) > 0)
-            for (int i = 0; i < k; i++)
-                ui_apply(&ui, &te[i]);
-        Uint64 now = SDL_GetTicks();
-        ui_tick(&ui, (float)(now - last));
-        last = now;
-        char detail[160];
-        fw_seen seen = {source_status(src, detail, sizeof detail) == SRC_LIVE, source_bcd(src), ui.n_events, {0},
-                        ui.down};
-        memcpy(seen.kind, ui.n_kind, sizeof seen.kind);
-        fw_observe_source(fw, &seen);
-        fw_get(fw, &st);
-        if (st.log_n && strcmp(st.log[st.log_n - 1], last_line)) { /* the newest line (SAVE LOG keeps them all) */
-            SDL_strlcpy(last_line, st.log[st.log_n - 1], sizeof last_line);
-            printf("  | %s\n", last_line);
-        }
-        person_step(&p, &st, src);
-        run_queue();
-        done = !st.busy && st.n_check > 0 && !queued;
-        for (int i = 0; i < st.n_check && done; i++)
-            done = st.check[i].st != CK_WAIT && st.check[i].st != CK_RUN;
-        SDL_Delay(16);
-    }
+    cli_opts o = {0, RUN_MS, NULL}; /* the same loop and report as kore2bench, with the person as its hook */
+    int done = cli_loop(fw, src, &o, &st, person_hook, &p);
 
     int bad = 0;
     printf("\nchecks: %s\n", st.title);

@@ -8,7 +8,7 @@ LIBS    := ../libkore2/libkore2.a $(shell pkg-config --libs sdl3) $(shell pkg-co
 SRC     := src/main.c src/source.c src/layout.c src/ui.c src/draw.c src/fw.c src/fwpanel.c src/x11guard.c
 HDR     := $(wildcard src/*.h) ../libkore2/include/kore2.h ../libkore2/include/kore2_fx2.h ../libkore2/include/kore2_midi.h
 
-all: kore2view
+all: kore2view kore2bench
 
 # Always ask libkore2's own Makefile, so edits to its sources are picked up.
 ../libkore2/libkore2.a: FORCE
@@ -18,6 +18,12 @@ FORCE:
 
 kore2view: $(SRC) $(HDR) ../libkore2/libkore2.a
 	$(CC) $(CFLAGS) -o $@ $(SRC) $(LIBS)
+
+# The bench in a terminal: the same worker, live view and checks, no window (src/kore2bench.c).
+CLI_SRC := src/kore2bench.c src/cli.c src/source.c src/layout.c src/ui.c src/fw.c
+
+kore2bench: $(CLI_SRC) $(HDR) ../libkore2/libkore2.a
+	$(CC) $(CFLAGS) -o $@ $(CLI_SRC) $(LIBS)
 
 # ---- the bench against a fake KORE 2 (tests/README.md) ----
 # build/bench_m<N> runs src/fw.c's checks for fw/build/m<N>.ihx with libusb
@@ -40,7 +46,7 @@ CLONE_DEF_4 := -DFWA_BCD=0xA004 -DFWA_INPUTS -DFWA_OUTPUTS
 CLONE_DEF_5 := -DFWA_BCD=0xA005 -DFWA_INPUTS -DFWA_OUTPUTS -DFWA_LCD -DFWA_SPLASH
 CLONE_DEF_6 := -DFWA_BCD=0xA006 -DFWA_INPUTS -DFWA_OUTPUTS -DFWA_LCD -DFWA_SPLASH -DFWA_MIDI
 BENCH_MS   := 2 3 4 5 6
-BENCH_SRC  := src/fw.c src/source.c src/ui.c src/layout.c tests/bench.c tests/fake_usb.c ../midi/loader/autoload.c
+BENCH_SRC  := src/fw.c src/source.c src/ui.c src/layout.c src/cli.c tests/bench.c tests/fake_usb.c ../midi/loader/autoload.c
 FAKE_DEPS  := tests/fake_dev.c tests/fake_dev.h $(FWC_H) ../libkore2/include/kore2.h
 
 # One object per copy of the firmware. Its zero-initialised globals go into a
@@ -239,17 +245,32 @@ fw-images: FORCE
 	$(MAKE) -C ../fw all
 
 # Every run; a minute or two of real time each, so run them side by side: make -j8 bench
+# kore2bench itself (src/kore2bench.c) against the fake, with EE's image: no
+# person, so it must stop at its timeout (exit 3) with every check passed but
+# the replug, its checklist printed and its log saved.
+build/kore2bench_fake_ee: $(CLI_SRC) tests/kb_fake.c tests/fake_usb.c build/bench_ee
+	$(CC) $(CFLAGS) -DEEDUMP -o $@ $(CLI_SRC) tests/kb_fake.c tests/fake_usb.c build/fake/fake_devEE.o \
+		build/fake/cloneEE.o build/fake/stock.o ../libkore2/libkore2.a $(shell pkg-config --libs sdl3) -lpthread -lm
+
+bench-cli: build/kore2bench_fake_ee
+	./build/kore2bench_fake_ee --fw-dir ../fw/build --log build/bench-cli.log --timeout 0.4 eedump \
+		> build/bench-cli.out 2>&1; test $$? -eq 3 || { cat build/bench-cli.out; echo 'bench-cli: exit code not 3'; exit 1; }
+	grep -q '^  \[ .. \] Replug: stock is back' build/bench-cli.out && ! grep -q '^  \[FAIL\]' build/bench-cli.out \
+		&& test $$(grep -c '^  \[PASS\]' build/bench-cli.out) -ge 5 && grep -q '^log: build/bench-cli.log' build/bench-cli.out \
+		&& test -s build/bench-cli.log || { cat build/bench-cli.out; echo 'bench-cli: NOT as expected'; exit 1; }
+	@echo 'bench-cli: kore2bench ran EE against the fake, as expected'
+
 bench: fw-images midi-images
 	$(MAKE) $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable bench-ee \
 		$(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b2-nocable bench-b2-fidget bench-b2-fidget-early bench-b3-stop bench-b4-stop bench-b5 bench-b5-noloader bench-b5-stale bench-b0-nodriver bench-sm bench-sm-cypress \
-		bench-sm-nobackup bench-rescue bench-rescue-buscap bench-rescue-nobackup
+		bench-sm-nobackup bench-rescue bench-rescue-buscap bench-rescue-nobackup bench-cli
 
 clean:
-	rm -f kore2view build/bench_m? build/bench_b? build/bench_ee build/bench_sm build/bench-m* build/bench-b* \
+	rm -f kore2view kore2bench build/kore2bench_fake_ee build/bench-cli.* build/bench_m? build/bench_b? build/bench_ee build/bench_sm build/bench-m* build/bench-b* \
 		build/bench-ee* build/bench-sm*.log build/bench-sm*.out build/bench-sm*.backups/* \
 		build/bench-rescue*.log build/bench-rescue*.out build/bench-rescue*.backups/* \
 		build/fake/*.o build/fake/stock/* build/fake/clone*/*
 
 .PHONY: all clean FORCE bench fw-images midi-images $(addprefix bench-m,$(BENCH_MS)) bench-m5-stop bench-m6-nocable \
 	bench-ee $(addprefix bench-b,$(BENCH_BS)) bench-b1-nocable bench-b2-nocable bench-b2-fidget bench-b2-fidget-early bench-b3-stop bench-b4-stop bench-b5 bench-b5-noloader bench-b5-stale bench-b0-nodriver bench-sm bench-sm-cypress \
-	bench-sm-nobackup bench-rescue bench-rescue-buscap bench-rescue-nobackup
+	bench-sm-nobackup bench-rescue bench-rescue-buscap bench-rescue-nobackup bench-cli

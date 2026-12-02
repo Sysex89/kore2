@@ -31,6 +31,7 @@ __pycache__/
 /libkore2/test_c2
 /libkore2/test_map
 /kore2view/kore2view
+/kore2view/kore2bench
 /kore2view/kore2view-log-*.txt
 # EEPROM dumps hold the unit's serial number: never tracked (the bench writes them next to the app)
 /kore2view/u101-*.bin

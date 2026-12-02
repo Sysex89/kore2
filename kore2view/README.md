@@ -121,6 +121,22 @@ The column shows only the newest log lines. **SAVE LOG** writes the whole sessio
 
 What it writes: for SM, a second RAM image (NI's firmware from the backup file) through the chip's own device; for RESCUE, that image through the bare chip and nothing else; for fw-B, MIDI on EP2 OUT (the note and SysExes above; with B1 and no loop cable they reach whatever is plugged into MIDI OUT, hence the note off and the development ID). Otherwise FX2 RAM below `0x4000` and CPUCS = 0/1, through the `0xA0` request, nothing else; for M1 to M3 it also reads standard descriptors, for M2 to M4 it sends the EP1 script above to stock and to the clone, for M3 and M4 the read commands `02`..`04` and AUTO_MSG (reads of the PSoCs, done by whichever firmware runs), and for M4 `0c` and `0f` as NI's service sends them, plus the LED walk to the clone (writes to the LED and config PSoCs, done by the firmware; the exact bytes are in `fw/MILESTONES.md` M4); for M5 also `08 00 00` to both, and to the clone the backlight, NI's LCD init and one test picture through `08` (`fw/MILESTONES.md` M5). Never the EEPROM: the EE image *reads* U101 (the image's own I2C reads, listed in `fw/MILESTONES.md` "EE"; it links nothing that writes), and the bench only peeks the result out of RAM. The code is `libkore2/src/kore2_fx2.c`, the same file `tools/kore2_load` uses. If RAM cannot be verified, the 8051 is left held and the header turns red: unplug and replug. Until the device has been replugged, LOAD and PEEK refuse to touch it (a replug changes its USB address, which is how this is detected). Apart from this column, kore2view only reads (and sends the AUTO_MSG enable at connect).
 
+## The bench in a terminal: kore2bench
+
+`kore2bench` (built with `make`) runs the same jobs and checks as the column above, with no window. Naming the image stands for the second LOAD click.
+
+```
+./kore2bench --list                      # the images, plus the loader and rescue entries
+./kore2bench m4                          # load m4.ihx into RAM and run its checks (m4.ihx works too)
+./kore2bench --notify safemode           # also show each request to the person as a desktop notification
+./kore2bench --backup ../u101-x.bin rescue   # the backup SM and RESCUE load NI's firmware from
+./kore2bench --log FILE --timeout 10 b4  # where the log goes; stop after 10 minutes with checks still open
+```
+
+It prints, with seconds since the start: each check when its state changes (and a running check's note at most once a second), the device's state, every request to the person as a line starting with `>>>`, and the LCD picture the bench sends as ASCII art (two pixel rows a line, in a 130-column frame). A request is the prompt the window shows in its header, or, once the worker is idle and only waits for the person, the note of that check ("replug, then press a button"). `--notify` sends each request through `notify-send` as one desktop notification, replaced in place and kept until the next; the LCD question carries the picture as its image. The person answers on the KORE 2 itself, PLAY or STOP, and replugs when asked, as with the window. At the end it prints the checklist and saves the session log as SAVE LOG does (`kore2view-log-<date>-<time>.txt` next to the program, or `--log FILE`). Every log line is printed as it happens with the `fw:` prefix.
+
+It detaches `snd-usb-caiaq` for the live view by itself (`--no-detach` leaves it bound). Exit code: 0 every check passed or was skipped, 1 a check failed, 3 stopped with checks open (the timeout, 20 minutes by default, or Ctrl-C), 2 a setup error. Ctrl-C saves the log and waits for a job in progress, so a load is never left half done.
+
 ## What the screen means
 
 | Look | Meaning |
@@ -143,8 +159,8 @@ Other approximations: the rear plate shows the jacks only in their order (the ph
 
 ## Layout of the code
 
-`source.c` runs one thread (live USB or file replay) and fills a queue; live, it reads the stock firmware's and fw-A's caiaq reports, or, when a fw-B image from B2 on is on the bus instead, its USB-MIDI events turned into the same events by libkore2's map (it takes the MIDI interface from the OS's driver while it runs, and hands it back); `ui.c` turns events into state and log lines; `layout.c` is the widget table; `draw.c` renders; `main.c` is the SDL loop. `fw.c` lists the images and runs load/peek jobs and their checks on a worker thread; `fwpanel.c` draws the firmware column and handles its clicks. Replay drives libkore2's debounce with a file-time clock, so releases behave as they did live.
+`source.c` runs one thread (live USB or file replay) and fills a queue; live, it reads the stock firmware's and fw-A's caiaq reports, or, when a fw-B image from B2 on is on the bus instead, its USB-MIDI events turned into the same events by libkore2's map (it takes the MIDI interface from the OS's driver while it runs, and hands it back); `ui.c` turns events into state and log lines; `layout.c` is the widget table; `draw.c` renders; `main.c` is the SDL loop. `fw.c` lists the images and runs load/peek jobs and their checks on a worker thread; `fwpanel.c` draws the firmware column and handles its clicks. `cli.c` is the bench's loop without the window (feed the live view's events to the worker, print what changes, notify), shared by `kore2bench.c` and the fake-device harness. Replay drives libkore2's debounce with a file-time clock, so releases behave as they did live.
 
-`make -j8 bench` runs the firmware bench's checks for M2 to M6 and EE with no device, against a fake libusb whose KORE 2 runs `fw/common` under gcc, with a scripted person answering from what the fake's LEDs and LCD show (`tests/README.md`). Run it after any change to `fw.c`; the M6 crash on the unit (17 checks in a 16-entry table, fixed in `1f7315a`) is what it is there to catch.
+`make -j8 bench` runs the firmware bench's checks for every entry with no device, against a fake libusb whose KORE 2 runs `fw/common` under gcc, with a scripted person answering from what the fake's LEDs and LCD show (`tests/README.md`). Run it after any change to `fw.c`; the M6 crash on the unit (17 checks in a 16-entry table, fixed in `1f7315a`) is what it is there to catch.
 
 `--screenshot OUT.bmp [--after SECONDS]` saves one frame and exits; with `SDL_VIDEO_DRIVER=offscreen` it runs without a window, which is how the replay checks above were done.
