@@ -172,7 +172,7 @@ static void draw_jack(SDL_Renderer *r, const ui_state *u, const widget *w, int i
     }
 }
 
-/* ---- LEDs the bench lit (M4) ---- */
+/* ---- LEDs the bench lit (the LED walk) ---- */
 
 /* An amber mark per lit LED on the control libkore2's tables say it belongs
  * to (FIRMWARE_NOTES 4.3, 5.4): a ring round a knob or the wheel, a bar over a

@@ -175,7 +175,7 @@ typedef struct k2_dev k2_dev;
 k2_dev *k2_open(int detach, const char **err);
 void k2_close(k2_dev *d);
 /* bcdDevice of the open device: 0x0008 for the stock v8 EEPROM firmware,
- * 0xA000 + milestone for fw-A images (fw/README.md). */
+ * 0xA000 + milestone for fw-A images (tag research-2026-12). */
 unsigned k2_bcd_device(k2_dev *d);
 int k2_send(k2_dev *d, const uint8_t *pkt, size_t n);
 /* Returns bytes read (> 0), 0 on timeout, < 0 on error. */

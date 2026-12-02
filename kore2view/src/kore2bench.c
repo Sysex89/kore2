@@ -41,11 +41,11 @@ static void usage(const char *a0)
             "usage: %s --list\n"
             "       %s [options] IMAGE\n"
             "Loads IMAGE into the KORE 2's RAM and runs its checks, as kore2view's FIRMWARE column does.\n"
-            "IMAGE is a name --list prints (m4.ihx or m4, b4.ihx, eedump.ihx, safemode.ihx ...), or loader, or rescue.\n"
+            "IMAGE is a name --list prints (b4.ihx or b4, eedump, safemode), or loader, or rescue.\n"
             "  --notify          also show each request to the person as a desktop notification\n"
             "  --backup FILE|DIR the U101 backup SM and RESCUE load NI's firmware from\n"
             "                    (default: the newest u101-*.bin next to this program, then here)\n"
-            "  --fw-dir DIR      take the images from DIR (default: fw/build, then midi/build, of this checkout)\n"
+            "  --fw-dir DIR      take the images from DIR (default: tools/fx2/build, then firmware/build, of this checkout)\n"
             "  --log FILE        save the session log there (default: kore2view-log-<date>-<time>.txt next to\n"
             "                    this program, as the app's SAVE LOG)\n"
             "  --timeout MIN     stop after MIN minutes with checks still open (default 20)\n"
@@ -146,8 +146,8 @@ int main(int argc, char **argv)
     if (fw_dir)
         SDL_strlcpy(dir, fw_dir, sizeof dir);
     else {
-        default_dir(dir, sizeof dir, "fw");
-        default_dir(dir2, sizeof dir2, "midi");
+        default_dir(dir, sizeof dir, "tools/fx2");
+        default_dir(dir2, sizeof dir2, "firmware");
     }
     static fw_entry list[FW_MAX];
     int n = fw_scan2(dir, dir2[0] ? dir2 : NULL, list, FW_MAX - 2);

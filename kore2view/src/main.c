@@ -5,8 +5,8 @@
  *   kore2view [--detach]                    live device (17cc:4712)
  *   kore2view --replay FILE [--speed X]     a `kore2ctl record` file, no device needed
  *   --fw-dir DIR                            where the LOAD dropdown looks for *.ihx
- *                                           (default: fw/build and midi/build next to
- *                                           this checkout: fw-A's images, then fw-B's)
+ *                                           (default: tools/fx2/build and firmware/build of
+ *                                           this checkout: the tool images, then fw-B)
  *   --backup FILE|DIR                       the backup of U101 the safe-mode test and the rescue load from,
  *                                           or a directory to take the newest u101-*.bin from
  *                                           (default: the newest next to the app)
@@ -35,7 +35,7 @@ static void usage(const char *a0)
             "       add --screenshot OUT.bmp [--after SECONDS] to save one frame and exit\n"
             "  --detach  detach snd-usb-caiaq while the device is open (live mode)\n"
             "  --ids     start with raw bit/knob/analog ids shown under each widget\n"
-            "  --fw-dir DIR  firmware images for the LOAD dropdown (default fw/build and midi/build)\n"
+            "  --fw-dir DIR  firmware images for the LOAD dropdown (default tools/fx2/build and firmware/build)\n"
             "  --backup FILE the U101 backup SM and RESCUE load NI's firmware from (default: newest u101-*.bin here)\n",
             a0, a0);
 }
@@ -46,7 +46,7 @@ static int is_dir(const char *p)
     return SDL_GetPathInfo(p, &i) && i.type == SDL_PATHTYPE_DIRECTORY;
 }
 
-/* <tree>/build ("fw" or "midi") relative to the executable (kore2view/kore2view
+/* <tree>/build ("tools/fx2" or "firmware") relative to the executable (kore2view/kore2view
  * in the checkout), then to the working directory. Falls back to the first
  * for display. */
 static void default_fw_dir(char *out, size_t cap, const char *tree)
@@ -113,8 +113,8 @@ int main(int argc, char **argv)
     if (fw_dir)
         SDL_strlcpy(dir, fw_dir, sizeof dir);
     else {
-        default_fw_dir(dir, sizeof dir, "fw");
-        default_fw_dir(dir2, sizeof dir2, "midi");
+        default_fw_dir(dir, sizeof dir, "tools/fx2");
+        default_fw_dir(dir2, sizeof dir2, "firmware");
     }
     fw_worker *fw = fw_create();
     fw_set_source(fw, src);

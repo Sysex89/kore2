@@ -94,7 +94,7 @@ typedef struct {
 } k2_fx2_info;
 
 /* Opens the KORE 2 without claiming anything: 17cc:4712 (stock and fw-A), or
- * else 1209:0001 running fw-B (midi/), which is accepted only if its bcdDevice
+ * else 1209:0001 running fw-B (firmware/), which is accepted only if its bcdDevice
  * is 0xB0nn, since 1209:0001 is pid.codes' shared test ID. The 0xA0 request is
  * answered by the FX2 core whatever runs, so peeks and loads work on both.
  * NULL with a reason in *err. */
@@ -102,7 +102,7 @@ k2_fx2 *k2_fx2_open(k2_fx2_info *info, const char **err);
 /* Opens whatever device is on the USB port `where` names (the bus and port
  * path an earlier k2_fx2_open gave for the KORE 2), whatever its IDs, if its
  * device class is vendor-specific (ff). This is for the FX2's own built-in
- * device, which the KORE 2 is while no firmware answers for it (fw/safemode
+ * device, which the KORE 2 is while no firmware answers for it (tools/fx2/safemode
  * hands EP0 back to the core; a unit with no valid boot EEPROM starts that
  * way): its IDs are the chip's or the EEPROM header's, not ours, so the port
  * is what says it is the same hardware. It answers 0xA0 as every state of the
@@ -130,7 +130,7 @@ void k2_fx2_close(k2_fx2 *f);
  * k2_fx2_open accepts them. The bare chip (04b4:8613) is not listed. Up to
  * max go into out; returns how many there are (which may be more than max),
  * or -1 if libusb could not list the bus. For a loader that watches the bus
- * (midi/loader). 0.13.0. */
+ * (firmware/loader). 0.13.0. */
 int k2_fx2_list(k2_fx2_info *out, int max);
 /* Opens the KORE 2 at which's bus and address (from k2_fx2_list), if a
  * device there still has the same IDs and bcdDevice; a replug or a

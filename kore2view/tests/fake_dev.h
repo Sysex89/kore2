@@ -1,20 +1,19 @@
 /*
  * The fake KORE 2 behind fake_usb.c: an FX2 core model (0xA0 RAM access and
- * CPUCS in "hardware", EP0 and EP1 through the registers fw/common polls, and
- * for fw-B EP2 and EP6 through the hooks midi/common names),
- * the panel PSoCs, the LCD controller and the MIDI port, with fw/common's own
- * code as the firmware. Two copies of it run, one at a time, as the real
- * device would:
+ * CPUCS in "hardware", EP0 and EP1 through the registers the firmware polls,
+ * and for fw-B EP2 and EP6 through the hooks firmware/common names),
+ * the panel PSoCs, the LCD controller and the MIDI port, with our own firmware
+ * code as the firmware. Two copies run, one at a time, as the real device
+ * would:
  *
- *   stock   fw/common at M6 level with bcdDevice 0x0008 and its symbols
- *           renamed stock_* (kore2view/Makefile), standing in for v8: what
- *           stock does is what fw/common copied from v8, so stock and the
- *           clone agree wherever the clone is right. No splash, no debug block.
- *   clone   fw/common at the milestone under test (MILESTONE, FWA_*), the
- *           code its image was built from, started when the bench releases
- *           the 8051 with that image's descriptor in RAM. In a build with FWB
- *           it is fw-B instead (midi/common at milestone FWB), a USB-MIDI
- *           device on 1209:0001 that the OS's class driver binds to.
+ *   stock   tools/fx2/common (fw-A's clean-room copy of v8, at its last
+ *           milestone M6) with bcdDevice 0x0008 and its symbols renamed
+ *           stock_* (kore2view/Makefile), standing in for v8. No splash, no
+ *           debug block.
+ *   clone   the image under test, started when the bench releases the 8051
+ *           with it in RAM: tools/fx2/eedump (EEDUMP), tools/fx2/safemode
+ *           (SAFEMODE), or fw-B (FWB: firmware/common and b4/b4.c), a
+ *           USB-MIDI device on 1209:0001 that the OS's class driver binds to.
  *
  * A device thread runs the firmware's main-loop passes and delivers its
  * interrupts between them. Every call takes the model's lock.

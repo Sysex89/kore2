@@ -198,7 +198,7 @@ static rgb log_color(const char *s)
         return C_RED;
     if (!strncmp(s, "----", 4))
         return C_OFF_TXT;
-    if (!strncmp(s, "M0:", 3) || !strncmp(s, "replug:", 7) || strstr(s, "identical"))
+    if (!strncmp(s, "replug:", 7) || strstr(s, "identical"))
         return C_LIT;
     return C_DIM;
 }
@@ -314,14 +314,7 @@ void fwpanel_draw(SDL_Renderer *r, const fwpanel *p, const fw_status *s)
             textf(r, PX + 8, y + 12 + row * 10, C_DIM, "%04x: %02x %02x %02x %02x %02x %02x %02x %02x", 0x3E00 + row * 8,
                   q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]);
         }
-        if (!memcmp(k, "K2M0", 4))
-            textf(r, PX + 8, y + 34, C_LIT, "K2M0 boots %u counter %lu", k[4],
-                  (unsigned long)k[8] | (unsigned long)k[9] << 8 | (unsigned long)k[10] << 16 |
-                      (unsigned long)k[11] << 24);
-        else if (!memcmp(k, "K2M", 3) && k[3] >= '1' && k[3] <= '9') /* fw/m1/m1.c, fw/common/debug.h */
-            textf(r, PX + 8, y + 34, C_LIT, "K2M%c boots %u cfg %u alt %u %s", k[3], k[4], k[6], k[7],
-                  k[5] & 1 ? "HS" : "FS");
-        else if (!memcmp(k, "K2EE", 4)) /* fw/eedump/eedump.h */
+        if (!memcmp(k, "K2EE", 4)) /* tools/fx2/eedump/eedump.h */
             textf(r, PX + 8, y + 34, C_LIT, "K2EE boots %u state %u chip %02x done %u", k[5], k[6], k[7],
                   k[10] | k[11] << 8);
     } else

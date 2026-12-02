@@ -1,28 +1,26 @@
-# Builds on Debian/Ubuntu/Raspberry Pi OS and Fedora alike.
-#   Debian: sudo apt install build-essential pkg-config libusb-1.0-0-dev
-#   Fedora: sudo dnf install gcc make pkgconf-pkg-config libusb1-devel
+# kore2_load (a firmware image into the KORE 2's RAM, a peek, a RAM test) and,
+# in fx2/, the two tool images EE and SM. README.md has the use.
 CC      ?= gcc
 CFLAGS  ?= -Wall -Wextra -O2
-VERSION := $(shell cat VERSION 2>/dev/null || echo unknown)
+VERSION := 0.9.0
 CFLAGS  += -DKORE2_VERSION='"$(VERSION)"'
 LIBUSB  := $(shell pkg-config --cflags --libs libusb-1.0 2>/dev/null || echo -lusb-1.0)
+K2      := ../libkore2
+FX2SRC  := $(K2)/src/kore2_fx2.c $(K2)/src/kore2_ihex.c
 
-# kore2_load shares its device code with kore2view (libkore2/src/kore2_fx2.c).
-# In the repo it is taken from ../libkore2; in the kore2-probe tarball the
-# three files sit next to this Makefile.
-FX2DIR  := $(if $(wildcard kore2_fx2.c),.,../libkore2)
-FX2SRC  := $(if $(wildcard kore2_fx2.c),kore2_fx2.c kore2_ihex.c,$(FX2DIR)/src/kore2_fx2.c $(FX2DIR)/src/kore2_ihex.c)
-FX2INC  := $(if $(wildcard kore2_fx2.c),.,$(FX2DIR)/include)
+all: kore2_load images
 
-all: kore2_probe kore2_info kore2_a0 kore2_i2c kore2_load
+kore2_load: kore2_load.c $(FX2SRC) $(K2)/include/kore2_fx2.h
+	$(CC) $(CFLAGS) -I$(K2)/include -o $@ kore2_load.c $(FX2SRC) $(LIBUSB)
 
-kore2_probe kore2_info kore2_a0 kore2_i2c: %: %.c VERSION
-	$(CC) $(CFLAGS) -o $@ $< $(LIBUSB)
+images:
+	$(MAKE) -C fx2
 
-kore2_load: kore2_load.c $(FX2SRC) $(FX2INC)/kore2_fx2.h VERSION
-	$(CC) $(CFLAGS) -I$(FX2INC) -o $@ kore2_load.c $(FX2SRC) $(LIBUSB)
+test:
+	$(MAKE) -C fx2 test
 
 clean:
-	rm -f kore2_probe kore2_info kore2_a0 kore2_i2c kore2_load kore2_ram.bin
+	rm -f kore2_load
+	$(MAKE) -C fx2 clean
 
-.PHONY: all clean
+.PHONY: all images test clean

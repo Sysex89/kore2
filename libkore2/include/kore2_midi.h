@@ -1,5 +1,5 @@
 /*
- * kore2_midi: host side of fw-B (midi/), the KORE 2 as a USB-MIDI 1.0 class
+ * kore2_midi: host side of fw-B (firmware/), the KORE 2 as a USB-MIDI 1.0 class
  * device on 1209:0001 (pid.codes' test ID, so only with bcdDevice 0xB0nn).
  *
  * Three parts:
@@ -18,7 +18,7 @@
  * should use the OS's MIDI API: that is what class compliance is for, and on
  * Windows libusb cannot open a device the class driver holds at all.
  *
- * The two ports (midi/common/desc.h): cable 0 "Controls" (the panel), cable 1
+ * The two ports (firmware/common/desc.h): cable 0 "Controls" (the panel), cable 1
  * "MIDI DIN" (the 5-pin jacks).
  */
 #ifndef KORE2_MIDI_H
@@ -54,7 +54,7 @@ extern "C" {
  * not fit in max_events, or K2M_E_BAD for a data byte with no status before
  * it, a message cut short by a status byte or by the end, or a SysEx with no
  * F7. The undefined F4 and F5, and an F7 outside a SysEx, go as one-byte
- * events, as fw-B's own parser sends them (midi/common/din.c). */
+ * events, as fw-B's own parser sends them (firmware/common/din.c). */
 int k2m_pack(int cable, const uint8_t *midi, size_t n, uint8_t *events, size_t max_events);
 
 /* The MIDI bytes one event carries, into out: 1 to 3, or 0 for the reserved
@@ -64,8 +64,8 @@ int k2m_unpack(const uint8_t ev[4], uint8_t out[3]);
 /* ---- fw-B's map (kore2_map.c, pure) ----
  *
  * What each control sends on the Controls port (cable 0), all on MIDI channel
- * 1. The firmware holds the same numbers (midi/common/map.c), and
- * midi/tests/test_panel.c fails if the two differ.
+ * 1. The firmware holds the same numbers (firmware/common/map.c), and
+ * firmware/tests/test_panel.c fails if the two differ.
  *
  *   Knob 1..8 turned     CC 16..23, relative: 64 + steps, clockwise above 64
  *                        ("binary offset"; 400 steps a decode turn, at most
@@ -92,7 +92,7 @@ int k2m_unpack(const uint8_t ev[4], uint8_t out[3]);
  * K2M_CC_BACKLIGHT for the LCD backlight (30). Until the host has set an LED
  * it follows its own control (lit while held or touched; the wheel's LED and
  * the backlight lit), and from then on the host's value, until the firmware
- * restarts (midi/MILESTONES.md B3). */
+ * restarts (firmware/MILESTONES.md B3). */
 #define K2M_CHANNEL 0   /* channel 1 */
 #define K2M_CC_KNOB 16  /* + knob 0..7 */
 #define K2M_CC_TOUCH 24 /* + knob 0..7 */
@@ -138,7 +138,7 @@ int k2m_map_make(const k2_event *in, uint8_t ev[4]);
 
 /* ---- fw-B's display (B4, kore2_map.c, pure) ----
  *
- * SysEx on the Controls port: F0 7D 4B 32 <cmd> <args> F7 (midi/common/
+ * SysEx on the Controls port: F0 7D 4B 32 <cmd> <args> F7 (firmware/common/
  * screen.h has the protocol). Each builder writes the whole message, F0 to
  * F7, into out (cap bytes) and returns its length, or -1 if it does not fit
  * or an argument is out of range. Send it with k2m_pack on cable 0. */

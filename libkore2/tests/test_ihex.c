@@ -96,11 +96,11 @@ int main(void)
     strcat(t, "garbage\n");
     CHECK(parse(t, &im, err) == 0 && im.bytes == 4);
 
-    /* the real M0 image, if it has been built (make -C ../fw) */
-    if (k2_ihex_load("../fw/build/m0.ihx", &im, err, sizeof err) == 0) {
+    /* the real firmware image, if it has been built (make -C ../firmware) */
+    if (k2_ihex_load("../firmware/build/b4.ihx", &im, err, sizeof err) == 0) {
         CHECK(im.lo == 0 && im.data[0] == 0x02);
-        CHECK(k2_image_has(&im, "KORE2-FW-A M0 test image"));
-        printf("m0.ihx: %u bytes in 0x%04x..0x%04x\n", im.bytes, im.lo, im.hi - 1);
+        CHECK(k2_image_has(&im, "KORE2-FW-B B4 usb-midi display"));
+        printf("b4.ihx: %u bytes in 0x%04x..0x%04x\n", im.bytes, im.lo, im.hi - 1);
     } else
         printf("skipped: %s\n", err);
     CHECK(k2_ihex_load("/nonexistent.ihx", &im, err, sizeof err) != 0 && strstr(err, "cannot open"));

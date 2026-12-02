@@ -5,7 +5,7 @@
 #include <time.h>
 
 #define IF_CONTROL 0 /* AudioControl: no endpoints; the class driver binds here */
-#define IF_MIDI 1    /* MIDIStreaming: EP2 OUT, EP6 IN (midi/common/desc.h) */
+#define IF_MIDI 1    /* MIDIStreaming: EP2 OUT, EP6 IN (firmware/common/desc.h) */
 #define EP_OUT 0x02
 #define EP_IN 0x86
 #define PACKET 512

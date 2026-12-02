@@ -1,10 +1,10 @@
 /*
- * The fake KORE 2 (fake_dev.h). Built once per milestone: MILESTONE and the
- * FWA_* flags say which clone this copy runs; stock is the same in all. With
- * FWB (0, 1, ...) the clone is fw-B at that milestone instead: midi/common
- * under gcc, whose headers then come first on the include path (they carry
- * the names of fw/common's, and its fx2regs.h has all of fw/common's
- * registers).
+ * The fake KORE 2 (fake_dev.h). Its stock firmware is tools/fx2/common, fw-A's
+ * clean-room copy of NI's v8, under gcc; the image loaded into it is one of
+ * three, chosen when this file is built: EEDUMP (tools/fx2/eedump), SAFEMODE
+ * (tools/fx2/safemode) or FWB (fw-B, firmware/common and b4/b4.c under gcc,
+ * whose headers then come first on the include path: they carry the names of
+ * tools/fx2/common's, and its fx2regs.h has all of their registers).
  */
 #define _GNU_SOURCE
 #include <pthread.h>
@@ -16,59 +16,35 @@
 #include "fake_dev.h"
 #include "kore2.h" /* before fx2regs.h, whose host register names are macros */
 
-#include "debug.h"
 #include "desc.h"
 #ifdef FWB
-#include "fx2regs.h"
-#include "umidi.h"
-#if FWB >= 1
+#include "debug.h"
 #include "din.h"
-void b1_pass(void); /* midi/b1/b1.c's main loop, one pass */
-#endif
-#if FWB >= 2
-#include "panel.h"
-void b2_pass(void); /* midi/b2/b2.c's */
-#endif
-#if FWB >= 3
-#include "leds.h"
-void b3_pass(void); /* midi/b3/b3.c's */
-#endif
-#if FWB >= 4
+#include "fx2regs.h"
 #include "lcd.h"
+#include "leds.h"
+#include "panel.h"
 #include "screen.h"
-void b4_pass(void); /* midi/b4/b4.c's */
-#endif
+#include "umidi.h"
+void b4_pass(void); /* firmware/b4/b4.c's main loop, one pass */
 #else
 #include "ep1.h"
 #include "fx2regs.h"
 #endif
 #include "i2c.h"
 #include "usb.h"
-#if MILESTONE >= 3
-#include "inputs.h"
-#endif
-#if MILESTONE >= 4
-#include "outputs.h"
-#endif
-#if MILESTONE >= 5
-#include "lcd.h"
-#include "splash.h"
-#endif
-#if MILESTONE >= 6
-#include "midi.h"
-#endif
 #ifdef EEDUMP
-#include "eedump.h" /* the clone is fw/eedump: the U101 dumper, no USB code */
+#include "eedump.h" /* the image is tools/fx2/eedump: the U101 dumper, no USB code */
 #define EE_IMAGE_ID "KORE2-FW-A EEDUMP U101 read"
 #endif
 #ifdef SAFEMODE
-#include "safemode.h" /* the clone is fw/safemode: it hands EP0 back to the core */
+#include "safemode.h" /* the image is tools/fx2/safemode: it hands EP0 back to the core */
 #define SM_IMAGE_ID "KORE2-FW-A SM safe-mode test"
 #endif
 
 /* ---- the two firmware copies ---- */
 
-/* stock: fw/common at M6 level, renamed by kore2view/Makefile */
+/* stock: tools/fx2/common at fw-A's last level (M6), renamed by kore2view/Makefile */
 void stock_usb_renumerate(void);
 uint8_t stock_usb_poll(void);
 extern uint8_t stock_usb_config, stock_usb_alt;
@@ -102,7 +78,7 @@ uint8_t fx2_sfr[256];
 
 static void lcd_reset(void);
 
-static uint8_t cfg_seen, alt_seen; /* main's own locals in m2..m6.c */
+static uint8_t cfg_seen, alt_seen; /* stock's main's own locals */
 
 static void stock_boot(void)
 {
@@ -154,150 +130,29 @@ static void clone_pass(void) { safemode_idle(); }
 
 static const fw_ops clone_fw = {"safemode", 0, clone_boot, clone_pass, NULL, NULL, NULL};
 #elif defined(FWB)
-/* the clone: fw-B. b0.c's main is cut into its start and one pass here; b1.c
- * gives its own pass (b1_pass), the one its image runs. */
+/* the clone: fw-B, b4.c's main cut into its start and one pass (b4_pass). */
 static void clone_boot(void)
 {
     memset(__start_fw_clone_bss, 0, (size_t)(__stop_fw_clone_bss - __start_fw_clone_bss));
     CPUCS = CPUCS_24MHZ_CLKOUT;
-    debug_boot('0' + FWB);
-#if FWB >= 2
+    debug_boot('4');
     panel_debug_boot();
-#endif
-#if FWB >= 3
     leds_debug_boot();
-#endif
-#if FWB >= 4
     screen_debug_boot();
     lcd_init();
-#endif
     usb_renumerate();
     usb_ep_init();
     umidi_init();
-#if FWB >= 1
     din_init();
-#endif
-#if FWB >= 3
     leds_boot_config();
-#endif
-#if FWB >= 2
     panel_init();
-#endif
-#if FWB >= 3
     leds_init();
-#endif
-#if FWB >= 4
     screen_init();
-#endif
 }
 
-static void clone_pass(void)
-{
-#if FWB >= 4
-    b4_pass();
-#elif FWB >= 3
-    b3_pass();
-#elif FWB >= 2
-    b2_pass();
-#elif FWB >= 1
-    b1_pass();
-#else
-    uint8_t n;
-    if (usb_poll())
-        debug_setup();
-    for (n = 0; n < 32 && umidi_can_put() && umidi_get(); n++)
-        umidi_put(umidi_rx[0], umidi_rx[1], umidi_rx[2], umidi_rx[3]);
-    umidi_flush();
-    debug_state();
-#endif
-}
+static void clone_pass(void) { b4_pass(); }
 
-static const fw_ops clone_fw = {"fw-B", FWB_BCD, clone_boot, clone_pass,
-#if FWB >= 2
-                                panel_isr0, panel_isr1, /* B2 on: the panel's interrupts */
-#else
-                                NULL, NULL,
-#endif
-#if FWB >= 1
-                                din_isr
-#else
-                                NULL
-#endif
-};
-#else
-/* the clone: m<MILESTONE>.c's main, cut into its start and one pass */
-static void clone_boot(void)
-{
-    memset(__start_fw_clone_bss, 0, (size_t)(__stop_fw_clone_bss - __start_fw_clone_bss));
-    cfg_seen = alt_seen = 0;
-    CPUCS = CPUCS_24MHZ_CLKOUT;
-    debug_boot('0' + MILESTONE);
-    usb_renumerate();
-    ep1_init();
-#if MILESTONE >= 6
-    midi_init();
-#endif
-#if MILESTONE >= 5
-    lcd_init();
-    lcd_reset();
-    splash_test_item_steps = 1; /* each drawing item costs one TH0 step (128 us), as on the unit */
-    splash_init();
-#endif
-#if MILESTONE >= 3
-    inputs_init();
-#endif
-#if MILESTONE >= 4
-    outputs_init();
-#endif
-#if MILESTONE >= 3
-    debug_inputs_boot();
-#endif
-}
-
-static void clone_pass(void)
-{
-    uint8_t r;
-    if (usb_poll()) {
-        debug_setup();
-        if (usb_config != cfg_seen || usb_alt != alt_seen) {
-            cfg_seen = usb_config;
-            alt_seen = usb_alt;
-            if (cfg_seen)
-                ep1_init();
-        }
-    }
-    r = ep1_poll();
-    if (r == 1) {
-        debug_ep1();
-#if MILESTONE >= 4
-        if (ep1_last[1] == 0x0c || ep1_last[1] == 0x0f)
-            debug_outputs();
-#endif
-    }
-#if MILESTONE >= 4
-    outputs_anim_tick();
-#endif
-#if MILESTONE >= 5
-    splash_tick();
-#endif
-#if MILESTONE >= 3
-    inputs_tick();
-#endif
-    debug_state();
-}
-
-static const fw_ops clone_fw = {"clone", FWA_BCD, clone_boot, clone_pass,
-#if MILESTONE >= 3
-                                inputs_isr0, inputs_isr1,
-#else
-                                NULL, NULL,
-#endif
-#if MILESTONE >= 6
-                                midi_isr
-#else
-                                NULL
-#endif
-};
+static const fw_ops clone_fw = {"fw-B", FWB_BCD, clone_boot, clone_pass, panel_isr0, panel_isr1, din_isr};
 #endif /* EEDUMP */
 
 /* ---- the model's state, all under mu ---- */
@@ -340,7 +195,7 @@ static uint8_t io[7], analog[9], erp[16], leds[32];
 static int knob_deg[8];
 static int io_pending, erp_pending;
 /* The encoder PSoC raises INT1 for news only once its block has been read
- * since its last INT1, and it starts so, waiting, as fw-B's B3 and B4 found
+ * since its last INT1, and it starts so, waiting, as fw-B on the unit found
  * it on the unit (FIRMWARE_NOTES 10.28): a firmware that never reads 0x23
  * unasked hears no knob. News that comes while it waits is signalled as soon
  * as a read arms it. */
@@ -395,7 +250,7 @@ static void say(const char *fmt, ...)
     fprintf(stderr, "fake device: %s\n", trouble);
 }
 
-/* ---- hooks fw/common calls (both copies) ---- */
+/* ---- hooks the firmware calls (both copies) ---- */
 
 void host_ep0_arm(uint8_t n)
 {
@@ -465,8 +320,8 @@ static void u101_fill(void)
     memcpy(u101 + off, cpucs, 5);
 }
 
-#if defined(FWB) && FWB >= 2
-__xdata uint8_t i2c_stop_timeouts; /* midi/common/i2c.c's, which this model stands in for */
+#ifdef FWB
+__xdata uint8_t i2c_stop_timeouts; /* firmware/common/i2c.c's, which this model stands in for */
 #endif
 
 uint8_t i2c_read(uint8_t addr8, volatile __xdata uint8_t *buf, uint8_t len)
@@ -491,7 +346,7 @@ uint8_t i2c_read(uint8_t addr8, volatile __xdata uint8_t *buf, uint8_t len)
     return I2C_OK;
 }
 
-/* fw/eedump's random-address read (i2c.h, FWA_EEPROM) */
+/* tools/fx2/eedump's random-address read (i2c.h, FWA_EEPROM) */
 uint8_t i2c_read_at(uint8_t addr7, uint8_t abytes, uint16_t addr, volatile __xdata uint8_t *buf, uint8_t len)
 {
     if (addr7 != U101_ADDR7 || abytes != 2)
@@ -608,7 +463,7 @@ static void uart(void)
         fw->uart_isr();
 }
 
-/* ---- fw-B's MIDI endpoints (the hooks midi/common/fx2regs.h names) ---- */
+/* ---- fw-B's MIDI endpoints (the hooks firmware/common/fx2regs.h names) ---- */
 
 static void ep2_show(void)
 {
@@ -758,12 +613,12 @@ static const fw_ops *image_in_ram(void)
                 return &stock_fw;
             if (bcd == clone_fw.bcd)
                 return &clone_fw;
-            say("RAM holds an image with bcdDevice 0x%04x; this build runs stock and M%d (0x%04x) only, so the "
-                "device stays silent", bcd, MILESTONE, clone_fw.bcd);
+            say("RAM holds an image with bcdDevice 0x%04x; this build runs stock and %s (0x%04x) only, so the "
+                "device stays silent", bcd, clone_fw.name, clone_fw.bcd);
             return NULL;
         }
 #ifdef FWB
-    /* fw-B's device descriptor: class 0, 1209:0001 (midi/common/desc.c) */
+    /* fw-B's device descriptor: class 0, 1209:0001 (firmware/common/desc.c) */
     static const uint8_t headb[12] = {0x12, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x40, 0x09, 0x12, 0x01, 0x00};
     for (int a = 0; a + 14 <= 0x4000; a++)
         if (!memcmp(fx2_xdata + a, headb, sizeof headb)) {

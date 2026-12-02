@@ -1,7 +1,0 @@
-# kore2-midi (midi/loader, B5): a KORE 2 that starts NI's firmware from its
-# boot EEPROM (17cc:4712, bcdDevice 00xx; v8 is 0008) gets fw-B in its RAM.
-# systemd starts the loader once udev is done with the device, for that bus
-# and address only. fw-A images (a0xx), fw-B (1209:0001) and the bare chip
-# (04b4:8613) do not match. Remove this file (install-linux.sh --uninstall)
-# and replug to have NI's firmware again.
-ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="17cc", ATTR{idProduct}=="4712", ATTR{bcdDevice}=="00??", TAG+="systemd", ENV{SYSTEMD_WANTS}+="kore2-midi@$attr{busnum}-$attr{devnum}.service"

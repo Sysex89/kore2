@@ -1,5 +1,5 @@
 /* fw-B's map between the panel's controls and MIDI messages (kore2_midi.h).
- * Pure. The firmware's copy is midi/common/map.c. */
+ * Pure. The firmware's copy is firmware/common/map.c. */
 #include "kore2_midi.h"
 #include <string.h>
 

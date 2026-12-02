@@ -38,7 +38,7 @@ void source_hold(source *s, int on);
 int source_held(source *s); /* 1 when held and closed (always 1 when replaying) */
 /* Live only: bcdDevice of the device the source has open, 0 if none (or
  * replaying). 0x0008 is stock v8; 0xA0xx a fw-A image (the firmware bench);
- * 0xB0xx fw-B from B2 on, whose controls arrive as USB-MIDI and are turned
+ * 0xB0xx fw-B, whose controls arrive as USB-MIDI and are turned
  * into the same events by libkore2's map. */
 unsigned source_bcd(source *s);
 

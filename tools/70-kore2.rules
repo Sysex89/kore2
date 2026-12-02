@@ -1,0 +1,11 @@
+# KORE 2: let the logged-in user open the controller, with no sudo, under
+# NI's firmware (17cc:4712), fw-B (1209:0001, pid.codes' test PID), the bare
+# FX2LP the rescue uses (04b4:8613, JP2's cap off), and the FX2 core's own
+# device the safe-mode test shows, which carries the boot EEPROM header's IDs,
+# 0000:0000 (vendor class ff only).
+#   sudo cp tools/70-kore2.rules /etc/udev/rules.d/ && sudo udevadm control --reload-rules
+# then replug.
+SUBSYSTEM=="usb", ATTR{idVendor}=="17cc", ATTR{idProduct}=="4712", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="1209", ATTR{idProduct}=="0001", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="04b4", ATTR{idProduct}=="8613", MODE="0660", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="0000", ATTR{idProduct}=="0000", ATTR{bDeviceClass}=="ff", MODE="0660", TAG+="uaccess"

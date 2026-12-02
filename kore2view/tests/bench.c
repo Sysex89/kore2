@@ -4,17 +4,17 @@
  * event state (src/ui.c) as the app, with a scripted person in place of the
  * tester. The person answers from what the model shows, not blindly: PLAY for
  * the LED walk only if every LED the screen showed is the one lit, for the
- * splash only if the display is on, lit, and moving, for the host picture only
- * if the display holds it pixel for pixel. Then the controls, the replug, and
- * a button on stock.
+ * host picture only if the display holds it pixel for pixel, for the view only
+ * if it reads S1 in the firmware's own font. Then the controls, the replug,
+ * and a button on stock.
  *
- *   bench_m<N> [--no-cable] [--stop] [--no-driver] [--fw-dir DIR] [--log FILE]
- *     --no-cable  no cable from MIDI OUT to MIDI IN (M6's loop is skipped)
+ *   bench_b4|bench_ee|bench_sm [options] [--fw-dir DIR] [--log FILE]
+ *     --no-cable  no cable from MIDI OUT to MIDI IN (port 2's loop is skipped)
  *     --stop      answer STOP to every question (those checks must fail)
  *     --no-driver fw-B only: the OS has no MIDI class driver (that check must fail)
  *     --cypress-ids SM only: the chip's own device shows 04b4:8613, not the EEPROM header's IDs
  *     --no-backup   SM only: no backup file to load from (the rescue checks are skipped)
- *     --fidget    B2 only: the person presses a button while asked to keep off (that check must fail,
+ *     --fidget    fw-B only: the person presses a button while asked to keep off (that check must fail,
  *                 as events with nobody at it)
  *     --fidget-early  the same, 100 ms into it, while the bench still waits for an echo of its note
  *                 (as a knob did on the unit, 2026-11-17): still not an echo
@@ -22,8 +22,8 @@
  *                   bench's rescue entry loads v8 from the backup through it; the person puts the cap back at
  *                   the replug (notes 10.26)
  *     --bus-needs-cap  with --rescue: the cap carries the I2C pull-up, so the panel check must fail
- *     --autoload    fw-B build: the dropdown's loader entry (B5). The bench loads nothing; a thread runs
- *                   kore2-midi's core (midi/loader/autoload.c) with the same image against the fake, as the
+ *     --autoload    fw-B build: the dropdown's loader entry. The bench loads nothing; a thread runs
+ *                   kore2-midi's core (firmware/loader/autoload.c) with the same image against the fake, as the
  *                   installed loader would, and the person replugs when asked
  *     --no-loader   with --autoload: no loader runs, so "Loads by itself" must fail and the rest be skipped
  *     --stale-loader  with --autoload: the loader's image differs in one byte, so "RAM = the image" must fail
@@ -31,18 +31,18 @@
  * Exit 0 if every check ends as expected: PASS, except the loop without the
  * cable (SKIP) and the questions with --stop (FAIL).
  *
- * Built with SAFEMODE (bench_sm) the image is fw/build/safemode.ihx. The
- * bench program writes the fake's U101 to a file first, as the EE image's
+ * Built with SAFEMODE (bench_sm) the image is tools/fx2/build/safemode.ihx.
+ * The bench program writes the fake's U101 to a file first, as the EE image's
  * check would have saved it, and gives that to the worker as the backup; the
  * person presses a button when the firmware loaded from it runs, and replugs
- * at the end.
+ * at the end. Built with EEDUMP (bench_ee) it is tools/fx2/build/eedump.ihx.
  *
- * Built with FWB (bench_b<N>) the image is fw-B's midi/build/b<N>.ihx: the
+ * Built with FWB (bench_b4) the image is fw-B's firmware/build/b4.ihx: the
  * fake's class driver binds to the device, and at the end no reply of the
- * device may have gone to that driver instead of the bench. For B0 and B1
- * the person only replugs; for B2 the person keeps off the panel while asked
- * to, and then works the controls once the live view has the device, which
- * it reads as USB-MIDI.
+ * device may have gone to that driver instead of the bench. The person keeps
+ * off the panel while asked to, answers the walk and the display, and then
+ * works the controls once the live view has the device, which it reads as
+ * USB-MIDI.
  */
 #include "../src/cli.h"
 #include "../src/fw.h"
@@ -50,7 +50,7 @@
 #include "../src/source.h"
 #include "../src/ui.h"
 #include "fake_dev.h"
-#include "../../midi/loader/autoload.h"
+#include "../../firmware/loader/autoload.h"
 #include <SDL3/SDL.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -62,8 +62,8 @@
 #define IO_ANY 2 /* a button that is neither, for the controls and stock's press */
 #define IO_S1 19
 
-#if defined(FWB) && FWB >= 4
-extern const uint8_t screen_font[65][5]; /* midi/common/screen.c's, in the fake's clone */
+#ifdef FWB
+extern const uint8_t screen_font[65][5]; /* firmware/common/screen.c's, in the fake's clone */
 /* 1 if the big text at column 0 of pages p and p + 1 of a frame (page
  * layout, 128 bytes a page) reads s, spaces included. */
 static int big_text_is(const uint8_t *fb, int p, const char *s)
@@ -138,12 +138,11 @@ static void press(Uint64 after, int bit)
 
 typedef struct {
     int stop;                 /* answer STOP to everything */
-    int fidget;               /* B2: press a button while asked to keep hands off: 1 at 800 ms, 2 at 100 ms */
+    int fidget;               /* press a button while asked to keep hands off: 1 at 800 ms, 2 at 100 ms */
     char prompt[120];         /* the one being handled */
     Uint64 since;             /* when it appeared */
     int step;                 /* how far its handling got */
     int walk_seen, walk_bad;  /* LED walk: prompts compared, mismatches */
-    uint8_t lcd_a[1024];      /* the splash, first look */
     int replugged;
     Uint64 stock_press_at;
     char said[8][120];        /* what the person decided, and why */
@@ -160,15 +159,6 @@ static void say(person *p, const char *fmt, ...)
     printf("person: %s\n", b);
     if (p->n_said < 8)
         SDL_strlcpy(p->said[p->n_said++], b, sizeof p->said[0]);
-}
-
-static int lit_pixels(const uint8_t *fb)
-{
-    int n = 0;
-    for (int i = 0; i < 1024; i++)
-        for (uint8_t b = fb[i]; b; b &= (uint8_t)(b - 1))
-            n++;
-    return n;
 }
 
 static int named(const fw_status *st, const char *name)
@@ -207,22 +197,6 @@ static void person_step(person *p, const fw_status *st, source *src)
             press(0, p->walk_seen == 33 && !p->walk_bad && !p->stop ? IO_PLAY : IO_STOP);
             p->step = 1;
         }
-    } else if (!strncmp(p->prompt, "Does the display show moving", 28)) {
-        if (p->step == 0 && age >= 300) {
-            fdev_lcd(p->lcd_a);
-            p->step = 1;
-        } else if (p->step == 1 && age >= 1300) {
-            int on = fdev_lcd(lcd);
-            fdev_leds(leds);
-            int moving = memcmp(lcd, p->lcd_a, sizeof lcd) != 0, px = lit_pixels(lcd);
-            char why[100];
-            snprintf(why, sizeof why, "display %s, backlight %u, %d pixels lit, %s", on ? "on" : "OFF", leds[30], px,
-                     moving ? "moving" : "NOT moving");
-            int yes = on && leds[30] && px > 50 && moving;
-            say(p, "splash: %s (%s)", yes && !p->stop ? "PLAY" : "STOP", why);
-            press(0, yes && !p->stop ? IO_PLAY : IO_STOP);
-            p->step = 2;
-        }
     } else if (!strncmp(p->prompt, "Does the display show the picture", 33)) {
         if (p->step == 0 && age >= 300 && st->lcd_show) {
             int on = fdev_lcd(lcd), diff = 0;
@@ -236,7 +210,7 @@ static void person_step(person *p, const fw_status *st, source *src)
             p->step = 1;
         }
     } else if (!strncmp(p->prompt, "Press S1 and let go", 19)) {
-        /* B4: S1, then the display read back with the firmware's own font */
+        /* S1, then the display read back with the firmware's own font */
         if (p->step == 0 && age >= 300) {
             press(0, IO_S1);
             p->step = 1;
@@ -248,7 +222,7 @@ static void person_step(person *p, const fw_status *st, source *src)
             p->step = 2;
         }
     } else if (!strncmp(p->prompt, "Hands off the KORE 2", 20)) {
-        /* B2 listens to the Controls port; the live view is held, so nothing here shows the press */
+        /* the bench listens to the Controls port; the live view is held, so nothing here shows the press */
         if (p->fidget && p->step == 0 && age >= (p->fidget == 2 ? 100 : 800)) {
             say(p, "asked to keep off, and pressing a button all the same");
             press(0, IO_ANY);
@@ -266,17 +240,16 @@ static void person_step(person *p, const fw_status *st, source *src)
             p->step++;
         }
     } else if (!strncmp(p->prompt, "Unplug the KORE 2 and plug it in", 32)) {
-        /* B5: the loader must do the rest */
+        /* the loader must do the rest */
         if (p->step == 0 && age >= 300) {
             say(p, "unplug the KORE 2 and plug it in");
             later(0, 4, 0, 0);
             p->step = 1;
         }
     } else if (!strncmp(p->prompt, "On the KORE 2: press a button", 29)) {
-        /* In M3 this comes straight after the peek, which restarts the clone:
-         * wait until the live view has it again, and try again every 3 s for
-         * as long as the bench keeps asking, as a person would. */
-        if ((source_bcd(src) >> 8) != 0xA0 && (source_bcd(src) >> 8) != 0xB0) /* fw-B from B2 on, over MIDI */
+        /* wait until the live view has fw-B again (over MIDI), and try again
+         * every 3 s for as long as the bench keeps asking, as a person would */
+        if ((source_bcd(src) >> 8) != 0xB0)
             p->since = now;
         else if (age >= 500 + 3000 * (Uint64)p->step) {
             if (!p->step)
@@ -332,7 +305,7 @@ static void loader_log(void *user, const char *line)
     printf("loader: %s\n", line);
 }
 
-/* The image from the file, as midi/loader builds it in; stale changes one
+/* The image from the file, as firmware/loader builds it in; stale changes one
  * byte of its code, as an older build of the loader would differ. */
 static int loader_start(loader *ld, const char *path, int stale)
 {
@@ -383,10 +356,9 @@ static int expected(const char *name, int cable, int stop, int no_driver, int no
         return CK_SKIP;
     if (no_driver && !strcmp(name, "OS MIDI driver bound"))
         return CK_FAIL;
-    if (!cable && (!strcmp(name, "MIDI loop: OUT -> IN") || !strncmp(name, "Port 2 loop", 11)))
+    if (!cable && !strncmp(name, "Port 2 loop", 11))
         return CK_SKIP;
-    if (stop && (!strcmp(name, "LEDs: panel = screen") || !strcmp(name, "Display: splash") ||
-                 !strcmp(name, "Display: host picture") || !strcmp(name, "Display: last control")))
+    if (stop && (!strcmp(name, "LEDs: panel = screen") || !strcmp(name, "Display: host picture") || !strcmp(name, "Display: last control")))
         return CK_FAIL;
     return CK_PASS;
 }
@@ -394,9 +366,9 @@ static int expected(const char *name, int cable, int stop, int no_driver, int no
 int main(int argc, char **argv)
 {
 #ifdef FWB
-    const char *dir = "../midi/build", *log = NULL;
+    const char *dir = "../firmware/build", *log = NULL;
 #else
-    const char *dir = "../fw/build", *log = NULL;
+    const char *dir = "../tools/fx2/build", *log = NULL;
 #endif
     int cable = 1, no_driver = 0, no_backup = 0, cypress = 0, rescue = 0, bus_needs_cap = 0;
     int autoload = 0, no_loader = 0, stale = 0; /* autoload: 1 the loader runs, 2 none does, 3 a stale one */
@@ -442,10 +414,8 @@ int main(int argc, char **argv)
     snprintf(image, sizeof image, "eedump.ihx");
 #elif defined(SAFEMODE)
     snprintf(image, sizeof image, "safemode.ihx");
-#elif defined(FWB)
-    snprintf(image, sizeof image, "b%d.ihx", FWB);
 #else
-    snprintf(image, sizeof image, "m%d.ihx", MILESTONE);
+    snprintf(image, sizeof image, "b4.ihx");
 #endif
     snprintf(logpath, sizeof logpath, "%s", log ? log : "build/bench.log");
     static fw_entry list[64];
@@ -472,13 +442,15 @@ int main(int argc, char **argv)
         autoload = no_loader ? 2 : stale ? 3 : 1;
     }
 #else
+    (void)no_loader;
+    (void)stale;
     if (autoload) {
         fprintf(stderr, "--autoload needs a fw-B build (bench_b4)\n");
         return 2;
     }
 #endif
     if (e < 0 || !list[e].ok) {
-        fprintf(stderr, "no usable %s in %s (make -C fw, or make -C midi, first)\n", image, dir);
+        fprintf(stderr, "no usable %s in %s (make -C ../tools/fx2, or make -C ../firmware, first)\n", image, dir);
         return 2;
     }
     printf("bench: %s (%s) against the fake KORE 2, %s\n", image, fw_test_name(list[e].test),

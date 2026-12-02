@@ -11,7 +11,7 @@
 #define CPUCS 0xE600
 #define VID 0x17cc /* same as K2_VID in kore2.h; not included so the probe kit needs only this pair */
 #define PID 0x4712
-#define FWB_VID 0x1209 /* fw-B (midi/common/desc.h): pid.codes' test PID until the project has its own */
+#define FWB_VID 0x1209 /* fw-B (firmware/common/desc.h): pid.codes' test PID until the project has its own */
 #define FWB_PID 0x0001
 
 struct k2_fx2 {

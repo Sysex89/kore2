@@ -1,7 +1,8 @@
 /*
  * kore2_load: put a firmware image into the KORE 2's RAM (and nowhere else).
- * Stages 3 and 4 of docs/FIRMWARE_NOTES.md section 10, for the clean-room
- * firmware in fw/. Needs the 0xA0 path that kore2_a0 has already shown to work.
+ * Any image: the firmware in ../firmware, or the tool images in fx2/. Works
+ * on NI's firmware and on fw-B, through the 0xA0 request the FX2 core answers
+ * itself (docs/FIRMWARE_NOTES.md section 10).
  *
  *   kore2_load check FILE.ihx                     parse only, no USB
  *   kore2_load peek <addr> <len> [--out FILE]     hold the 8051, read RAM, ALWAYS release;
@@ -19,7 +20,7 @@
  * tool says so; unplug the device.
  *
  * Control transfers need no interface claim, so no driver is detached.
- * Build: make -C tools kore2_load   (root or the udev rule in kore2_probe.c)
+ * Build: make -C tools   (root, or the udev rule in ../README.md)
  */
 #include "kore2_fx2.h"
 #include <stdio.h>

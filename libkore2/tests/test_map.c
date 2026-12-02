@@ -1,7 +1,7 @@
 /* Device-free test of fw-B's map (kore2_map.c): the table written out once
  * more here, by the names printed on the panel, so that a change to it is a
  * change made on purpose in both places; and the decode of what is not a
- * control's message. midi/tests/test_panel.c holds the firmware's copy to
+ * control's message. firmware/tests/test_panel.c holds the firmware's copy to
  * the same numbers. */
 #include "kore2_midi.h"
 #include <stdio.h>

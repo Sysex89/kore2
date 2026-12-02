@@ -86,7 +86,7 @@ static void test_analog(void)
 
 static void test_knob_decode_parity(void)
 {
-    /* Values from analysis/knob_model.py decode(). */
+    /* Values from analysis/knob_model.py (tag research-2026-12) decode(). */
     static const struct { int a, b; double v; } t[] = {
         {7, 5, 0.771818182}, {100, 200, 0.186875}, {250, 10, 0.719090909}, {0, 0, 0.762727273},
         {130, 130, 0.750909091}, {268, 0, 0.737272727}, {40, 230, 0.153465909}, {180, 90, 0.633011364}};

@@ -61,10 +61,10 @@ static int holding(source *s) { return SDL_GetAtomicInt(&s->hold) != 0; }
 
 /* ---- live device ---- */
 
-/* fw-B (midi/) from B2 on sends the panel as MIDI on its Controls port: the
- * bcdDevice of such a device on the bus, or 0. B0 and B1 only echo, and the
- * firmware bench talks to them by itself, so they are left alone. Opening
- * takes nothing from anyone (kore2_fx2.h). */
+/* fw-B (firmware/) sends the panel as MIDI on its Controls port: the
+ * bcdDevice of such a device on the bus, or 0. Its milestones B0 and B1 (tag
+ * research-2026-12) only echoed, so they are left alone. Opening takes
+ * nothing from anyone (kore2_fx2.h). */
 static unsigned fwb_on_bus(void)
 {
     k2_fx2_info fi;

@@ -3,7 +3,7 @@
  * by the fake KORE 2 (fake_dev.h) instead of a USB bus. Linked in place of
  * -lusb-1.0. One device at most: 17cc:4712 (stock, fw-A), 1209:0001 while
  * it runs fw-B, or the FX2 core's own device while no firmware answers for it
- * (fw/safemode), by the device descriptor it enumerated with. It always sits
+ * (tools/fx2/safemode), by the device descriptor it enumerated with. It always sits
  * on the same port: bus 2, port 3.
  */
 #include "fake_dev.h"
